@@ -22,6 +22,14 @@ inserts its own local monotonic time and calls the Runtime reserve callback
 once. A rejected prepared image leaves the previous image intact. Share
 prepared buffers between these threads with an exclusive ownership handoff.
 
+At program startup the batch owner can require the Runtime program-location
+hook. `vx_wb_program_validate_locations()` checks that every generated
+address is declared exactly once as a configuration global in the loaded
+STruC++ program. A backing image cell can exist without a matching IEC
+declaration. This check uses the compiler's descriptors, which report area,
+storage width, address and configuration scope. Verification of same-width
+source types such as REAL and UDINT belongs to the IEC compiler/build step.
+
 ## Build and test
 
 Use the ABI sources from AHU PR #41 revision
@@ -40,7 +48,7 @@ cmake --build build/wb-vpp --parallel 2
 ctest --test-dir build/wb-vpp --output-on-failure --no-tests=error
 ```
 
-The build produces separate input and output static libraries and host tests.
+The build produces input, output and program-location static libraries and host tests.
 An installable VPP requires
 the authenticated IPC handshake, runtime lifecycle, output queue and package
 provenance to be integrated and tested on WB8.5.

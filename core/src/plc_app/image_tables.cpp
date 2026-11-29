@@ -10,6 +10,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
+#include <new>
 #include <string>
 
 #include <pthread.h>
@@ -446,6 +448,53 @@ static image_table_id_t table_for(strucpp::LocatedArea area, strucpp::LocatedSiz
         break;
     }
     return IMAGE_TABLE_COUNT;
+}
+
+extern "C" int image_tables_validate_program_locations(
+    PluginManager *pm, plugin_validate_vx_program_locations_func_t validate)
+{
+    if (!pm || !validate)
+        return -1;
+
+    const auto get_vars = plugin_manager_get_func(pm, GetLocatedVarsFn, "strucpp_get_located_vars");
+    const auto get_count = plugin_manager_get_func(pm, GetLocatedCountFn, "strucpp_get_located_var_count");
+    const auto get_globals = plugin_manager_get_func(pm, GetLocatedGlobalsFn, "strucpp_get_located_globals");
+    const auto get_global_count =
+        plugin_manager_get_func(pm, GetLocatedGlobalCountFn, "strucpp_get_located_global_count");
+    if (!get_vars || !get_count || !get_globals || !get_global_count)
+        return -1;
+
+    const strucpp::LocatedVar *vars = get_vars();
+    const uint32_t count = get_count();
+    void *const *globals = get_globals();
+    const uint32_t global_count = get_global_count();
+    if (!vars || count == 0 || (global_count && !globals) || global_count > count)
+        return -1;
+
+    std::unique_ptr<plugin_program_location_t[]> locations(new (std::nothrow) plugin_program_location_t[count]);
+    std::unique_ptr<uint32_t[]> global_indices(new (std::nothrow) uint32_t[count]);
+    if (!locations || !global_indices)
+        return -1;
+
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        const auto &var = vars[i];
+        const image_table_id_t table = table_for(var.area, var.size);
+        if (!var.pointer || table == IMAGE_TABLE_COUNT ||
+            (var.size == strucpp::LocatedSize::Bit && var.bit_index > 7))
+            return -1;
+        const uint8_t bit = var.size == strucpp::LocatedSize::Bit ? var.bit_index : uint8_t{0};
+        locations[i] = {var.byte_index, bit, static_cast<uint8_t>(table), 0};
+    }
+    uint32_t matched = 0;
+    const uint32_t config_count = located_globals_join_ex(count, vars, located_pointer_at,
+        globals, global_count, global_indices.get(), &matched);
+    if (config_count != global_count || matched != global_count)
+        return -1;
+    for (uint32_t i = 0; i < config_count; ++i)
+        locations[global_indices[i]].configuration_global = 1;
+
+    return validate(locations.get(), count);
 }
 
 extern "C" void image_sizes_read_conf(const char *config_path, image_sizes_t *out)

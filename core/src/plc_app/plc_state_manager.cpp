@@ -1615,6 +1615,20 @@ extern "C" int load_plc_program(PluginManager *pm)
             log_info("[PLUGIN]: Plugins re-initialized with updated config");
         }
 
+        const plugin_instance_t *batch_owner = plugin_driver_input_batch_owner(plugin_driver);
+        if (batch_owner && batch_owner->native_plugin->validate_vx_program_locations)
+        {
+            const int status = image_tables_validate_program_locations(
+                pm, batch_owner->native_plugin->validate_vx_program_locations);
+            if (status != 0)
+            {
+                log_error("[PLUGIN]: Native program location validation failed (status %d)", status);
+                retire_image(pm, false);
+                plc_publish_final_state(PLC_STATE_ERROR);
+                return -1;
+            }
+        }
+
         const plc_start_outcome_t gate = switch_gate_before_first_scan();
         if (gate != PLC_START_OUTCOME_RUN)
         {

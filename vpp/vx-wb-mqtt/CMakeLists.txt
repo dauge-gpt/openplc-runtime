@@ -44,6 +44,15 @@ target_compile_features(vx-wb-input-image PUBLIC c_std_11)
 target_compile_options(vx-wb-input-image PRIVATE -Wall -Wextra -Werror -Wpedantic)
 set_target_properties(vx-wb-input-image PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
+add_library(vx-wb-program-locations STATIC program_locations.c)
+target_include_directories(vx-wb-program-locations PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${runtime_root}/core/src/plc_app"
+    "${reviewed_dir}")
+target_compile_features(vx-wb-program-locations PUBLIC c_std_11)
+target_compile_options(vx-wb-program-locations PRIVATE -Wall -Wextra -Werror -Wpedantic)
+set_target_properties(vx-wb-program-locations PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
 include(CTest)
 if(BUILD_TESTING)
     add_executable(vx-wb-output-image-test tests/output_image_test.c)
@@ -55,4 +64,9 @@ if(BUILD_TESTING)
     target_link_libraries(vx-wb-input-image-test PRIVATE vx-wb-input-image)
     target_compile_options(vx-wb-input-image-test PRIVATE -Wall -Wextra -Werror -Wpedantic)
     add_test(NAME vx-wb-input-image COMMAND vx-wb-input-image-test)
+
+    add_executable(vx-wb-program-locations-test tests/program_locations_test.c)
+    target_link_libraries(vx-wb-program-locations-test PRIVATE vx-wb-program-locations)
+    target_compile_options(vx-wb-program-locations-test PRIVATE -Wall -Wextra -Werror -Wpedantic)
+    add_test(NAME vx-wb-program-locations COMMAND vx-wb-program-locations-test)
 endif()
