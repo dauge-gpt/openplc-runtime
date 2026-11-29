@@ -81,6 +81,17 @@ class TestNetworkDiscoveryResponder:
         reply = _probe(port, b"hello world", timeout=0.3)
         assert reply is None
 
+    def test_advertises_configured_https_port(self):
+        port = _ephemeral_port()
+        responder = NetworkDiscoveryResponder(port=port)
+        assert responder.start(bind_address="127.0.0.1", api_port=9443) is True
+        try:
+            reply = _probe(port, DISCOVERY_MAGIC)
+            assert reply is not None
+            assert json.loads(reply)["api_port"] == 9443
+        finally:
+            responder.stop()
+
     def test_oversized_packet_is_dropped(self, running_responder):
         _, port = running_responder
         oversized = DISCOVERY_MAGIC + b"X" * (MAX_REQUEST_BYTES + 32)

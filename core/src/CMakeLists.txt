@@ -7,7 +7,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 # Find Python development libraries
 find_package(PkgConfig REQUIRED)
-pkg_check_modules(PYTHON REQUIRED python3-embed)
+pkg_check_modules(PYTHON REQUIRED IMPORTED_TARGET python3-embed)
 
 # Include directories.
 #
@@ -19,8 +19,7 @@ pkg_check_modules(PYTHON REQUIRED python3-embed)
 include_directories(${CMAKE_SOURCE_DIR}/core/src/plc_app
                     ${CMAKE_SOURCE_DIR}/core/src/plc_app/utils
                     ${CMAKE_SOURCE_DIR}/core/generated/plc_lib
-                    ${CMAKE_SOURCE_DIR}/core/generated/plc_lib/lib
-                    ${PYTHON_INCLUDE_DIRS})
+                    ${CMAKE_SOURCE_DIR}/core/generated/plc_lib/lib)
 
 # Compiler options
 add_compile_options(-Wall -Werror -Wextra -fstack-protector-strong
@@ -64,7 +63,7 @@ add_executable(plc_main
 target_link_libraries(plc_main
     dl
     pthread
-    ${PYTHON_LIBRARIES}
+    PkgConfig::PYTHON
 )
 
 # Some 64-bit atomic operations (e.g. std::atomic<uint64_t> in the scan-cycle

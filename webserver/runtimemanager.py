@@ -1,9 +1,12 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # Copyright (c) 2026 Autonomy®
 
+import hashlib
+import hmac
 import json
 import os
 import socket
+import stat
 import subprocess
 import threading
 import time
@@ -35,6 +38,9 @@ RAPID_CRASH_WINDOW = 30  # seconds
 # core/src/plc_app/task_policy.h). Restart straight into safe mode, reporting ERROR.
 RUNTIME_EXIT_WATCHDOG_FAULT = 42
 
+# Must match PLC_EXIT_MANAGED_EXEC_UNVERIFIED in core/src/plc_app/plc_boot.h.
+RUNTIME_EXIT_MANAGED_EXEC_UNVERIFIED = 43
+
 # SIGTERM grace period. Exceeds the worst-case graceful stop: wait for an
 # in-flight state change (boot start with plugins ~4s) plus teardown.
 RUNTIME_SHUTDOWN_TIMEOUT_S = 15
@@ -43,14 +49,23 @@ RUNTIME_SHUTDOWN_TIMEOUT_S = 15
 RUNTIME_SOCKET_WAIT_S = 10.0
 
 START_REPLY_TIMEOUT_S = 15.0
+MANAGED_BOOT_START_REFUSAL = "START:ERROR_MANAGED_BOOT_LOCKED\n"
+
+
+class ManagedExecutableError(RuntimeError):
+    """The managed child cannot be launched from the verified release file."""
 
 
 class RuntimeManager:
-    def __init__(self, runtime_path, plc_socket, log_socket, print_debug=False):
+    def __init__(self, runtime_path, plc_socket, log_socket, print_debug=False, *,
+                 managed_boot=False, plc_main_sha256=None):
         self.runtime_path = runtime_path
         self.plc_socket = plc_socket
         self.log_socket = log_socket
         self.print_debug = print_debug
+        self.managed_boot = managed_boot
+        self._plc_main_sha256 = plc_main_sha256
+        self._managed_launch_refused = False
         self.process = None
         self.log_server = UnixLogServer(log_socket)
         self.runtime_socket = SyncUnixClient(plc_socket)
@@ -145,6 +160,8 @@ class RuntimeManager:
         if self.running:
             logger.warning("Runtime manager already running")
             return
+        if self._managed_launch_refused:
+            return
 
         self.running = True
 
@@ -164,8 +181,8 @@ class RuntimeManager:
             except OSError as e:
                 logger.error("Failed to create directory for log socket: %s", e)
 
-        # Start runtime process if not already running
-        running_process = self.find_running_process()
+        # A managed core must have been started with the managed boot flag.
+        running_process = None if self.managed_boot else self.find_running_process()
         if running_process:
             logger.info("Found existing PLC runtime process with PID %d", running_process.pid)
             self.process = running_process
@@ -173,19 +190,10 @@ class RuntimeManager:
             self._safe_connect_runtime_socket()
         else:
             logger.info("Starting PLC runtime core...")
-            self._safe_start_log_server()
-            try:
-                cmd = [self.runtime_path]
-                if self.print_debug:
-                    cmd.append("--print-debug")
-                self.process = subprocess.Popen(cmd)
-            except (OSError, subprocess.SubprocessError) as e:
-                logger.error("Failed to start PLC runtime process: %s", e)
-                self.process = None
-            self._connect_runtime_socket_when_ready()
+            self._start_runtime_process()
 
         # Start monitor thread
-        if not self.monitor_thread.is_alive():
+        if self.running and not self.monitor_thread.is_alive():
             self.monitor_thread = threading.Thread(target=self._monitor, daemon=True)
             self.monitor_thread.start()
 
@@ -203,18 +211,75 @@ class RuntimeManager:
                 return True
         return False
 
+    def _launch_managed_runtime(self, cmd: list[str]) -> subprocess.Popen:
+        if self._plc_main_sha256 is None or not os.path.isabs(self.runtime_path):
+            raise ManagedExecutableError("managed core requires an absolute executable path and release digest")
+        try:
+            # O_NONBLOCK keeps a misconfigured special file from hanging startup
+            # before fstat rejects it. Keep the verified inode open through exec.
+            fd = os.open(self.runtime_path, os.O_RDONLY | os.O_CLOEXEC | os.O_NONBLOCK)
+            with os.fdopen(fd, "rb") as binary:
+                before = os.fstat(fd)
+                descriptor = f"/proc/self/fd/{fd}"
+                os.stat(descriptor)
+                if (not stat.S_ISREG(before.st_mode) or
+                    not os.access(descriptor, os.X_OK, effective_ids=True) or
+                    binary.read(4) != b"\x7fELF"):
+                    raise ManagedExecutableError("managed PLC core must be a native ELF executable")
+                if not (os.fstatvfs(fd).f_flag & os.ST_RDONLY) and (
+                    before.st_uid == os.geteuid() or os.access(descriptor, os.W_OK, effective_ids=True)
+                ):
+                    raise ManagedExecutableError("managed PLC executable must be immutable to the service user")
+
+                binary.seek(0)
+                digest = hashlib.sha256()
+                for block in iter(lambda: binary.read(65536), b""):
+                    digest.update(block)
+                after = os.fstat(fd)
+                if (after.st_size, after.st_mtime_ns, after.st_ctime_ns) != (
+                    before.st_size, before.st_mtime_ns, before.st_ctime_ns
+                ):
+                    raise ManagedExecutableError("managed PLC executable changed during verification")
+                if not hmac.compare_digest(digest.hexdigest(), self._plc_main_sha256):
+                    raise ManagedExecutableError("managed PLC executable does not match the release SHA-256")
+
+                # Only the verified inode FD crosses exec. plc_main checks that
+                # it names its running image and closes it before starting workers.
+                return subprocess.Popen(
+                    [*cmd, f"--vx-verified-exec-fd={fd}"], executable=descriptor, pass_fds=(fd,),
+                )
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise ManagedExecutableError(
+                "could not open or launch the managed PLC core through Linux /proc/self/fd"
+            ) from exc
+
+    def _refuse_managed_launch(self, reason: str) -> None:
+        logger.error("Managed PLC launch refused: %s. Review the release identity and restart the API.", reason)
+        self.process = None
+        self._managed_launch_refused = True
+        self.running = False
+        self._safe_stop_log_server()
+        self._safe_close_runtime_socket()
+
     def _start_runtime_process(self, safe_mode: bool = False, after_fault: bool = False) -> None:
         """Start the runtime process, optionally in safe mode after a watchdog fault."""
+        if self._managed_launch_refused:
+            return
         self._safe_start_log_server()
         try:
             cmd = [self.runtime_path]
+            if self.managed_boot:
+                cmd.append("--vx-managed-boot")
             if self.print_debug:
                 cmd.append("--print-debug")
             if safe_mode:
                 cmd.append("--safe-mode")
                 if after_fault:
                     cmd.append("--fault")
-            self.process = subprocess.Popen(cmd)
+            self.process = self._launch_managed_runtime(cmd) if self.managed_boot else subprocess.Popen(cmd)
+        except ManagedExecutableError as exc:
+            self._refuse_managed_launch(str(exc))
+            return
         except (OSError, subprocess.SubprocessError) as e:
             logger.error("Failed to start PLC runtime process: %s", e)
             self.process = None
@@ -238,6 +303,9 @@ class RuntimeManager:
     def _handle_runtime_exit(self) -> None:
         """Restart a runtime that exited: safe mode on a watchdog fault or repeated crashes."""
         exit_code = self._runtime_exit_code()
+        if self.managed_boot and exit_code == RUNTIME_EXIT_MANAGED_EXEC_UNVERIFIED:
+            self._refuse_managed_launch("plc_main could not verify the inherited executable descriptor via procfs")
+            return
         self._safe_stop_log_server()
         self._safe_close_runtime_socket()
 
@@ -301,7 +369,8 @@ class RuntimeManager:
         except Exception as e:
             logger.error("Failed to send STOP to PLC runtime (unexpected): %s", e)
         self.running = False
-        self.monitor_thread.join(timeout=5)
+        if self.monitor_thread.is_alive():
+            self.monitor_thread.join(timeout=5)
         time.sleep(1)
         if self.process:
             # Wait out the runtime's SIGTERM handler (program stop, state
@@ -368,6 +437,8 @@ class RuntimeManager:
         Waits up to START_REPLY_TIMEOUT_S for the reply: while a switch owner is
         registered, the runtime answers once the start's switch gate decided.
         """
+        if self.managed_boot:
+            return MANAGED_BOOT_START_REFUSAL
         try:
             return self.runtime_socket.send_and_receive("START\n", timeout=START_REPLY_TIMEOUT_S)
         except (OSError, socket.error) as e:

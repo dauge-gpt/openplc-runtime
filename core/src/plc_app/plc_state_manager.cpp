@@ -33,6 +33,7 @@ extern "C" {
 #include "debug_write_journal.h"
 #include "image_tables.h"
 #include "journal_buffer.h"
+#include "plc_boot.h"
 #include "plc_retain.h"
 #include "plc_state_manager.h"
 #include "plc_switch.h"
@@ -1810,6 +1811,12 @@ extern "C" bool plc_claim_transition(PLCState target)
     {
         log_error("Refusing to transition to state %d: only RUNNING and STOPPED are"
                   " requestable targets", (int)target);
+        return false;
+    }
+
+    if (target == PLC_STATE_RUNNING && plc_boot_is_managed())
+    {
+        log_warn("Refusing PLC start in managed boot mode");
         return false;
     }
 

@@ -50,10 +50,6 @@ extern "C"
  * (webserver/runtimemanager.py) restarts the runtime in safe mode on it. */
 #define PLC_EXIT_WATCHDOG_FAULT 42
 
-/* Written before the watchdog exit and consumed at the next boot, which then
- * starts in safe mode reporting ERROR even when the exit code was not seen. */
-#define PLC_WATCHDOG_FAULT_MARKER "/run/runtime/watchdog_fault"
-
 /* Fault context written into the marker when the safe-mode boot's outputs-off
  * itself hangs; the next boot then skips it instead of looping. */
 #define PLC_FAULT_CONTEXT_BOOT_OUTPUTS_OFF "safe-mode boot outputs-off"
