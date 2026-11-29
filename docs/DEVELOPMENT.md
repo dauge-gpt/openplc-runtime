@@ -57,13 +57,23 @@ The Vx fork accepts these environment settings when starting `python3 -m webserv
 | `OPENPLC_API_PORT` | TCP port from `1` to `65535`, also advertised by IPv4 LAN discovery when enabled. | `8443` |
 | `OPENPLC_API_TLS_CERT`, `OPENPLC_API_TLS_KEY` | Paired absolute paths to pre-provisioned, readable PEM files containing the certificate chain and an unencrypted service key. | Upstream self-signed identity alongside `webserver/app.py` |
 | `OPENPLC_VX_MANAGED_BOOT` | `1` keeps the native core in `STOPPED` on boot and crash recovery. `0` selects the standalone lifecycle. | `0` |
+| `OPENPLC_PLC_MAIN_SHA256` | Lowercase SHA-256 of `plc_main` from the same reviewed VX release as the API. Required with managed boot and an explicit `OPENPLC_PLC_MAIN_PATH`. | Managed boot requires a release digest. |
 
 Invalid configured settings or a TLS pair that cannot be loaded stop startup before launching `plc_main`. The provisioned certificate must cover the DNS name or IP that the Editor uses. The service reads the files at startup, so restart the service after a certificate rotation. Its working directory must contain the ordinary OpenPLC program build and upload paths. Optional HMI and fieldbus plugins retain their own configuration contracts. The command socket, log socket and watchdog marker share `OPENPLC_RUNTIME_DIR` across native process restarts.
 
 In managed boot the API launches `plc_main --vx-managed-boot` for the first
-start and every watchdog or crash recovery. Use `plc_main` and the API from the
-same VX build. The API launches its own process instead of searching for an
-existing executable. The native core leaves the stored program's VPP and HMI
+start and every watchdog or crash recovery. Install `plc_main` and the API
+from the same VX release. Configure the digest from the verified release
+manifest. Use Linux with procfs and install the executable so the service user
+cannot write it or change its permissions. Release publication must replace
+the executable atomically and keep installed release files immutable.
+
+Before every managed launch the API hashes the open executable and launches
+that same inode through `/proc/self/fd`. The native core validates and closes
+the launch descriptor before starting any workers. A mismatch or a procfs
+launch failure latches a fault and stops automatic child restarts. Restore the
+reviewed binary and digest before restarting the API. The API starts its own
+core process. The native core leaves the stored program's VPP and HMI
 inactive and refuses attempts to enter `RUNNING`, including requests from
 plugins. A watchdog fault remains visible in the boot log. This startup mode
 leaves the supervisor responsible for transport fail-safe.

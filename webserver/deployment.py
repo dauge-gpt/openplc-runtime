@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from ipaddress import ip_address
 import os
 from pathlib import Path
+import re
 import ssl
 import sys
 
@@ -22,6 +23,7 @@ class Deployment:
     api_port: int
     tls_context: ssl.SSLContext | None
     managed_boot: bool
+    plc_main_sha256: str | None
 
 
 def _absolute_file(variable: str, value: str) -> Path:
@@ -77,8 +79,17 @@ def read_deployment(runtime_dir: Path) -> Deployment:
     managed_boot = os.environ.get("OPENPLC_VX_MANAGED_BOOT", "0")
     if managed_boot not in {"0", "1"}:
         raise ValueError("OPENPLC_VX_MANAGED_BOOT must be 0 or 1")
+    plc_main_sha256 = None
+    if managed_boot == "1":
+        if sys.platform != "linux":
+            raise ValueError("OPENPLC_VX_MANAGED_BOOT requires Linux procfs")
+        if configured_main is None:
+            raise ValueError("OPENPLC_VX_MANAGED_BOOT requires OPENPLC_PLC_MAIN_PATH")
+        plc_main_sha256 = os.environ.get("OPENPLC_PLC_MAIN_SHA256", "")
+        if not re.fullmatch(r"[0-9a-f]{64}", plc_main_sha256):
+            raise ValueError("OPENPLC_PLC_MAIN_SHA256 must be the managed release's lowercase SHA-256")
 
     return Deployment(
         plc_main, plc_socket, log_socket, api_address, int(configured_port), _tls_context(),
-        managed_boot == "1",
+        managed_boot == "1", plc_main_sha256,
     )

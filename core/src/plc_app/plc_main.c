@@ -6,6 +6,7 @@
 
 #include <dlfcn.h>
 #include <errno.h>
+#include <limits.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdatomic.h>
@@ -13,6 +14,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -51,11 +53,29 @@ static void handle_sigusr1(int sig)
     (void)sig;
 }
 
+/* The supervised CLI passes the one FD used to execute this inode. Close it
+ * before any workers or loaded programs can inherit it. */
+static bool close_verified_executable_fd(const char *value)
+{
+    char *end = NULL;
+    errno = 0;
+    long fd = strtol(value, &end, 10);
+    if (*value < '0' || *value > '9' || *end != '\0' || errno || fd < 3 || fd > INT_MAX)
+        return false;
+
+    struct stat inherited, executing;
+    if (fstat((int)fd, &inherited) != 0 || stat("/proc/self/exe", &executing) != 0 ||
+        inherited.st_dev != executing.st_dev || inherited.st_ino != executing.st_ino)
+        return false;
+    return close((int)fd) == 0;
+}
+
 int main(int argc, char *argv[])
 {
     bool print_debug = false;
     bool safe_mode   = false;
     bool after_fault = false;
+    const char *verified_exec_fd = NULL;
     char plc_socket_path[OPENPLC_RUNTIME_PATH_CAPACITY];
     char log_socket_path[OPENPLC_RUNTIME_PATH_CAPACITY];
     char watchdog_fault_marker[OPENPLC_RUNTIME_PATH_CAPACITY];
@@ -91,6 +111,15 @@ int main(int argc, char *argv[])
         {
             plc_boot_enable_managed_mode();
         }
+        else if (strncmp(argv[i], "--vx-verified-exec-fd=", sizeof("--vx-verified-exec-fd=") - 1) == 0)
+        {
+            verified_exec_fd = argv[i] + sizeof("--vx-verified-exec-fd=") - 1;
+        }
+    }
+    if (verified_exec_fd && (!plc_boot_is_managed() || !close_verified_executable_fd(verified_exec_fd)))
+    {
+        fprintf(stderr, "Managed PLC launch refused: executable descriptor does not match /proc/self/exe\n");
+        return PLC_EXIT_MANAGED_EXEC_UNVERIFIED;
     }
 
     // Initialize logging system

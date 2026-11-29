@@ -16,6 +16,9 @@ extern "C" {
 #define PLC_BOOT_PLUGINS_CONF "./plugins.conf"
 #define PLC_BOOT_VPP_PLUGINS_CONF "./vpp_plugins.conf"
 
+/* Fatal supervised launch-identity failure. The API must not retry this. */
+#define PLC_EXIT_MANAGED_EXEC_UNVERIFIED 43
+
 /** Outcome of the boot auto-start decision. */
 typedef enum
 {
