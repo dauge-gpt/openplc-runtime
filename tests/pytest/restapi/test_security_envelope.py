@@ -80,6 +80,14 @@ def test_each_role_reaches_only_its_endpoints(
         assert resp.status_code == 403, (role, url, resp.status_code)
 
 
+def test_managed_boot_start_is_locked(client, admin_token, monkeypatch):
+    monkeypatch.setattr(restapi, "_handler_callback_get",
+                        lambda command, data: {"status": restapi.MANAGED_BOOT_START_REFUSAL})
+    response = client.get("/api/start-plc", headers=auth(admin_token))
+    assert response.status_code == 423
+    assert response.get_json()["code"] == "managed_boot_locked"
+
+
 @pytest.mark.parametrize("role", ROLES)
 def test_every_role_changes_its_own_password_which_ends_its_sessions(client, tokens, role):
     password = "admin-pass" if role == "admin" else f"{role}-pass"

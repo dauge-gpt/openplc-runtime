@@ -48,7 +48,15 @@ cmake --build build/wb-vpp --parallel 2
 ctest --test-dir build/wb-vpp --output-on-failure --no-tests=error
 ```
 
-The build produces input, output and program-location static libraries and host tests.
-An installable VPP requires
-the authenticated IPC handshake, runtime lifecycle, output queue and package
-provenance to be integrated and tested on WB8.5.
+The build produces the native `vx-wb-mqtt.so` module, image and program-location
+libraries, and host tests. Runtime discovers the module through its native plugin
+loader. The module requires the VX batch, completed-scan and program-location
+hooks, binds the loaded program's output image and validates its located addresses.
+The boot image can be smaller because it belongs to no loaded program.
+
+This module registers a software STOP interlock and refuses scan start and I/O
+hooks until a future integration connects an authenticated supervisor. The host
+test loads the module dynamically and exercises the SDK callbacks, including
+rejection of a missing feature, an incomplete image and a missing IEC address.
+An installable VPP requires the supervisor handshake, output queue, managed
+lifecycle and package provenance, followed by WB8.5 tests.

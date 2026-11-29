@@ -32,13 +32,13 @@ import time
 from typing import Optional
 
 from webserver import project_snapshot
+from webserver.deployment import DEFAULT_API_PORT
 from webserver.logger import get_logger
 from webserver.version import RUNTIME_VERSION
 
 DISCOVERY_PORT: int = 33333
 DISCOVERY_MAGIC: bytes = b"OPENPLC_DISCOVER_V1"
 PROTOCOL_VERSION: int = 1
-API_PORT: int = 8443
 
 # Drop oversized packets without parsing them.  The magic string is
 # 19 bytes; 64 bytes is plenty of slack for future protocol revisions
@@ -64,12 +64,13 @@ class NetworkDiscoveryResponder:
 
     def __init__(self, port: int = DISCOVERY_PORT) -> None:
         self.port = port
+        self._api_port = DEFAULT_API_PORT
         self._sock: Optional[socket.socket] = None
         self._thread: Optional[threading.Thread] = None
         self._stop_event = threading.Event()
         self._last_seen: dict[str, float] = {}
 
-    def start(self) -> bool:
+    def start(self, *, bind_address: str = "0.0.0.0", api_port: int = DEFAULT_API_PORT) -> bool:
         """Start the responder thread.  Returns True on success."""
         try:
             sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -80,7 +81,7 @@ class NetworkDiscoveryResponder:
                     sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
                 except (AttributeError, OSError):
                     pass
-            sock.bind(("0.0.0.0", self.port))
+            sock.bind((bind_address, self.port))
             # Short recv timeout so the stop event is observed promptly.
             sock.settimeout(0.5)
         except OSError as exc:
@@ -92,6 +93,7 @@ class NetworkDiscoveryResponder:
             )
             return False
 
+        self._api_port = api_port
         self._sock = sock
         self._thread = threading.Thread(
             target=self._run, name="network-discovery", daemon=True
@@ -151,7 +153,7 @@ class NetworkDiscoveryResponder:
                 "protocol_version": PROTOCOL_VERSION,
                 "runtime_version": RUNTIME_VERSION,
                 "hostname": socket.gethostname(),
-                "api_port": API_PORT,
+                "api_port": self._api_port,
                 **project_snapshot.advertised_fields(),
             },
             separators=(",", ":"),

@@ -10,8 +10,6 @@
 extern "C" {
 #endif
 
-#define LOG_SOCKET_PATH "/run/runtime/log_runtime.socket"
-
 typedef enum {
     LOG_LEVEL_DEBUG,
     LOG_LEVEL_INFO,
