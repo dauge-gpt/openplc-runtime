@@ -44,9 +44,12 @@ python3 -m pytest -q -ra --junitxml=reports/plugins.xml \
   tests/pytest/plugins/opcua/test_string_types.py \
   tests/pytest/plugins/opcua/test_read_status.py \
   tests/pytest/plugins/opcua/test_logger_lifetime.py \
+  tests/pytest/plugins/opcua/test_stop_lifecycle.py \
+  tests/pytest/plugins/test_safe_buffer_access_invalidate.py \
   tests/pytest/plugins/test_vpp_license_delivery.py \
   tests/pytest/plugins/test_vpp_sibling_delivery.py 2>&1 | tee reports/plugins.log
-shellcheck -S warning install.sh scripts/install-docker.sh windows/provision-msys2.sh tests/integration/harness.sh 2>&1 | tee reports/shellcheck.log
+shellcheck -S warning install.sh scripts/install-docker.sh scripts/hardware-id.sh \
+  windows/provision-msys2.sh tests/integration/harness.sh 2>&1 | tee reports/shellcheck.log
 python3 "$report_tool" installers runtime reports 2>&1 | tee reports/native-installers.log
 (
   cd bootloader
