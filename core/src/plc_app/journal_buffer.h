@@ -34,6 +34,7 @@
 #include <pthread.h>
 #include "../lib/plc_image_types.h"
 #include "image_table_id.h"
+#include "scan_input_batch.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -202,6 +203,11 @@ void journal_cleanup(void);
  * @return true if initialized and ready for use
  */
 bool journal_is_initialized(void);
+
+/* Dispatcher only, under image_lock with every IEC task idle. Validate all
+ * entries before applying any. Accept bound inputs and mailbox memory only.
+ * Forced slots retain their debugger values under the usual journal rules. */
+int journal_commit_input_batch(const plugin_input_batch_entry_t *writes, size_t count);
 
 /**
  * @brief Write a boolean value to the journal

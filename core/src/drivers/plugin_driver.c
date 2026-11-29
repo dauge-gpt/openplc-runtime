@@ -739,11 +739,40 @@ bool plugin_driver_all_understand_per_table_sizes(plugin_driver_t *driver,
     return true;
 }
 
+plugin_instance_t *plugin_driver_input_batch_owner(plugin_driver_t *driver)
+{
+    if (!driver)
+        return NULL;
+    for (int i = 0; i < driver->plugin_count; ++i)
+    {
+        plugin_instance_t *plugin = &driver->plugins[i];
+        if (plugin->native_plugin && plugin->native_plugin->prepare_vx_input_scan)
+            return plugin;
+    }
+    return NULL;
+}
+
 int plugin_driver_init(plugin_driver_t *driver)
 {
     if (!driver)
     {
         return -1;
+    }
+
+    plugin_instance_t *batch_owner = plugin_driver_input_batch_owner(driver);
+    for (int i = 0; i < driver->plugin_count; ++i)
+    {
+        plugin_instance_t *plugin = &driver->plugins[i];
+        const plugin_funct_bundle_t *api = plugin->native_plugin;
+        if (!api || (!api->prepare_vx_input_scan && !api->set_vx_runtime_features))
+            continue;
+        if (plugin != batch_owner || !api->set_vx_runtime_features || !api->start ||
+            !plugin->config.enabled ||
+            api->set_vx_runtime_features(PLUGIN_VX_FEATURE_INPUT_BATCH) != 0)
+        {
+            log_error("Invalid native scan input batch owner: %s", plugin->config.name);
+            return -1;
+        }
     }
 
     // Only acquire Python GIL if we have Python plugins and Python is initialized
@@ -1803,6 +1832,10 @@ int native_plugin_get_symbols(plugin_instance_t *plugin)
     native_bundle->detach_image = (plugin_detach_image_func_t)dlsym(handle, "detach_image");
     native_bundle->owns_mode_switch =
         (plugin_owns_mode_switch_func_t)dlsym(handle, "owns_mode_switch");
+    native_bundle->set_vx_runtime_features =
+        (plugin_set_vx_runtime_features_func_t)dlsym(handle, "set_vx_runtime_features");
+    native_bundle->prepare_vx_input_scan =
+        (plugin_prepare_vx_input_scan_func_t)dlsym(handle, "prepare_vx_input_scan");
 
     // Store the native bundle and handle in the plugin instance
     plugin->native_plugin = native_bundle;
@@ -1917,6 +1950,34 @@ void plugin_driver_cycle_start(plugin_driver_t *driver)
             plugin->native_plugin->cycle_start();
         }
     }
+}
+
+static int reserve_input_scan(void *context, const plugin_input_batch_entry_t *writes, size_t count)
+{
+    plugin_input_batch_reservation_t *reservation = context;
+    if (reservation->count || !writes || count == 0 || count > PLUGIN_INPUT_BATCH_MAX_WRITES)
+    {
+        reservation->invalid = true;
+        return -1;
+    }
+    reservation->count = count;
+    memcpy(reservation->writes, writes, count * sizeof(*writes));
+    return 0;
+}
+
+int plugin_driver_reserve_input_scan(plugin_instance_t *plugin,
+                                     plugin_input_batch_reservation_t *reservation)
+{
+    if (!plugin->running)
+        return -1;
+    reservation->count = 0;
+    reservation->invalid = false;
+
+    if (plugin->native_plugin->prepare_vx_input_scan(reserve_input_scan, reservation) != 0 ||
+        reservation->invalid || reservation->count == 0)
+        return -1;
+
+    return 0;
 }
 
 // Call cycle_end for all active native plugins that have registered the hook

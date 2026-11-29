@@ -29,6 +29,7 @@
  * independently of the runtime on the device — carries its own constants and
  * keeps them in the order documented there. */
 #include "../plc_app/image_table_id.h"
+#include "../plc_app/scan_input_batch.h"
 #include <pthread.h>
 #include <stdbool.h>
 #include <stdint.h>
