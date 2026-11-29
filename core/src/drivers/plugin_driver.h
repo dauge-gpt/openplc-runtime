@@ -131,6 +131,8 @@ typedef struct
     plugin_set_image_sizes_func_t set_image_sizes;
     plugin_detach_image_func_t detach_image;
     plugin_owns_mode_switch_func_t owns_mode_switch;
+    plugin_set_vx_runtime_features_func_t set_vx_runtime_features;
+    plugin_prepare_vx_input_scan_func_t prepare_vx_input_scan;
 } plugin_funct_bundle_t;
 
 // Plugin instance structure
@@ -234,6 +236,19 @@ void plugin_driver_release_gil(void);
 // Plugins opt-in by implementing cycle_start/cycle_end; opt-out by not implementing them
 void plugin_driver_cycle_start(plugin_driver_t *driver);
 void plugin_driver_cycle_end(plugin_driver_t *driver);
+
+/* Select the sole native input-batch owner during dispatcher startup.
+ * The driver and its plugin configuration remain fixed for that run. */
+plugin_instance_t *plugin_driver_input_batch_owner(plugin_driver_t *driver);
+typedef struct
+{
+    size_t count;
+    bool invalid;
+    plugin_input_batch_entry_t writes[PLUGIN_INPUT_BATCH_MAX_WRITES];
+} plugin_input_batch_reservation_t;
+/* Called with every IEC task idle, outside the image lock. */
+int plugin_driver_reserve_input_scan(plugin_instance_t *plugin,
+                                     plugin_input_batch_reservation_t *reservation);
 
 /* ---- Retain store ------------------------------------------------------- */
 

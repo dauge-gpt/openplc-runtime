@@ -679,6 +679,34 @@ void plugin_driver_destroy(plugin_driver_t *driver);
 
 *Note: Functions specific to generating arguments for native plugins (`generate_structured_args_with_driver`) and getting symbols from them (`python_plugin_get_symbols` are internal or for future use.)*
 
+## VX input batches
+
+The VX runtime can apply one native plugin's complete input and host-mailbox
+snapshot before releasing its IEC task. The SDK declarations are in
+[`scan_input_batch.h`](../plc_app/scan_input_batch.h). The runtime assigns
+`PLUGIN_VX_FEATURE_INPUT_BATCH` to this interface and calls the plugin's
+`set_vx_runtime_features` export before `init`. A plugin requiring the feature
+must refuse `init` until it receives this bit. A program using the feature has
+one enabled batch owner and one IEC task. Ordinary plugin callbacks and
+`plugin_runtime_args_t` keep their existing ABI.
+
+`prepare_vx_input_scan` runs on the dispatcher while the IEC task is idle.
+The callback supplies a prepared snapshot through the reservation function
+exactly once and returns zero when ready. It uses preallocated data and performs
+no parsing, I/O or waits. The runtime owns the copied entries and validates
+each address, width and binding before publishing under the image lock. Only
+input and host-owned memory cells belong to this interface. Use image table
+IDs from `image_table_id.h`, a bit from 0–7 for BOOL, and bit 0 for scalars.
+`REAL`/`LREAL` use their underlying bit patterns. Debugger forces keep their
+existing priority.
+
+Missing or rejected snapshots stop the runtime before the next IEC scan is
+released. The output-off frame uses the standard shutdown callbacks. Set
+`owns_mode_switch` and report the current switch decision separately for
+readiness checks before startup. The batch interface carries prepared data
+within a scan. The plugin and supervisor own IPC authentication, freshness,
+map identity and physical output permits.
+
 ## Error Handling
 
 ### Common Issues

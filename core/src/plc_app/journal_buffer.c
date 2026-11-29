@@ -891,6 +891,86 @@ uint32_t journal_get_sequence(void)
 
 #endif /* JOURNAL_LOCKFREE */
 
+/* Inverse mapping for writable input/mailbox addresses only. Designated
+ * initializers would default an omitted ID to JOURNAL_BOOL_INPUT (zero). */
+static journal_buffer_type_t input_batch_type(uint8_t table)
+{
+    switch (table)
+    {
+    case IMAGE_TABLE_BOOL_INPUT:  return JOURNAL_BOOL_INPUT;
+    case IMAGE_TABLE_BYTE_INPUT:  return JOURNAL_BYTE_INPUT;
+    case IMAGE_TABLE_INT_INPUT:   return JOURNAL_INT_INPUT;
+    case IMAGE_TABLE_DINT_INPUT:  return JOURNAL_DINT_INPUT;
+    case IMAGE_TABLE_LINT_INPUT:  return JOURNAL_LINT_INPUT;
+    case IMAGE_TABLE_BOOL_MEMORY: return JOURNAL_BOOL_MEMORY;
+    case IMAGE_TABLE_INT_MEMORY:  return JOURNAL_INT_MEMORY;
+    case IMAGE_TABLE_DINT_MEMORY: return JOURNAL_DINT_MEMORY;
+    case IMAGE_TABLE_LINT_MEMORY: return JOURNAL_LINT_MEMORY;
+    default:                     return JOURNAL_TYPE_COUNT;
+    }
+}
+
+static bool input_batch_address_valid(const plugin_input_batch_entry_t *entry,
+                                      journal_buffer_type_t type)
+{
+    const uint16_t index = entry->index;
+    const uint8_t bit = entry->bit;
+    if (index >= journal_type_capacity((uint8_t)type) ||
+        (type_is_bool((uint8_t)type) ? bit >= 8 : bit != 0))
+        return false;
+
+    switch (type)
+    {
+    case JOURNAL_BOOL_INPUT:
+        return entry->bits <= 1 && g_buffer_ptrs.bool_input && g_buffer_ptrs.bool_input[index][bit];
+    case JOURNAL_BOOL_MEMORY:
+        return entry->bits <= 1 && g_buffer_ptrs.bool_memory && g_buffer_ptrs.bool_memory[index][bit];
+    case JOURNAL_BYTE_INPUT:
+        return entry->bits <= UINT8_MAX && g_buffer_ptrs.byte_input && g_buffer_ptrs.byte_input[index];
+    case JOURNAL_INT_INPUT:
+        return entry->bits <= UINT16_MAX && g_buffer_ptrs.int_input && g_buffer_ptrs.int_input[index];
+    case JOURNAL_INT_MEMORY:
+        return entry->bits <= UINT16_MAX && g_buffer_ptrs.int_memory && g_buffer_ptrs.int_memory[index];
+    case JOURNAL_DINT_INPUT:
+        return entry->bits <= UINT32_MAX && g_buffer_ptrs.dint_input && g_buffer_ptrs.dint_input[index];
+    case JOURNAL_DINT_MEMORY:
+        return entry->bits <= UINT32_MAX && g_buffer_ptrs.dint_memory && g_buffer_ptrs.dint_memory[index];
+    case JOURNAL_LINT_INPUT:
+        return g_buffer_ptrs.lint_input && g_buffer_ptrs.lint_input[index];
+    case JOURNAL_LINT_MEMORY:
+        return g_buffer_ptrs.lint_memory && g_buffer_ptrs.lint_memory[index];
+    default:
+        return false;
+    }
+}
+
+int journal_commit_input_batch(const plugin_input_batch_entry_t *writes, size_t count)
+{
+    if (!writes || count == 0 || count > PLUGIN_INPUT_BATCH_MAX_WRITES)
+        return -1;
+
+    /* Use the same locked apply path as an ordinary journal drain. There is
+     * no interleaving with readers, no asynchronous publication to time out,
+     * and no modification until all writes have passed preflight. */
+    for (size_t i = 0; i < count; ++i)
+    {
+        if (!input_batch_address_valid(&writes[i], input_batch_type(writes[i].table)))
+            return -1;
+    }
+    for (size_t i = 0; i < count; ++i)
+    {
+        const journal_buffer_type_t type = input_batch_type(writes[i].table);
+        const journal_entry_t entry = {
+            .buffer_type = (uint8_t)type,
+            .bit_index = type_is_bool((uint8_t)type) ? writes[i].bit : UINT8_MAX,
+            .index = writes[i].index,
+            .value = writes[i].bits,
+        };
+        apply_entry(&entry);
+    }
+    return 0;
+}
+
 /*
  * =============================================================================
  * Public write functions (shared) -- validate, then enqueue via journal_add()

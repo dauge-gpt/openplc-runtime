@@ -934,9 +934,13 @@ void *plc_cycle_thread(void *arg)
         }
     }
     if (base_ns == 0) base_ns = 20000000ULL;
-    if (total_tasks == 0)
+    plugin_instance_t *input_batch_owner = plugin_driver_input_batch_owner(plugin_driver);
+    if (total_tasks == 0 || (input_batch_owner && total_tasks != 1))
     {
-        log_error("PLC program declares zero tasks — refusing to run");
+        if (input_batch_owner)
+            log_error("Native input batch requires one IEC task, found %zu", total_tasks);
+        else
+            log_error("PLC program declares zero tasks — refusing to run");
         pthread_mutex_lock(&state_mutex);
         plc_state = PLC_STATE_ERROR;
         pthread_mutex_unlock(&state_mutex);
@@ -1145,6 +1149,7 @@ void *plc_cycle_thread(void *arg)
     bool     cycle_end_pending = false;   /* a frame's cycle_end not yet fired */
     size_t   stuck_idx         = SIZE_MAX;
     bool     fault_stop_claimed = false;
+    plugin_input_batch_reservation_t input_batch;
     timespec next_tick;
     clock_gettime(CLOCK_MONOTONIC, &next_tick);
 
@@ -1207,11 +1212,27 @@ void *plc_cycle_thread(void *arg)
             /* Prime config-scope shared globals from the input image.
              * Guarded by quiescence (no overrunning task is in run())
              * to avoid racing a per-global mutex. */
-            if (g_tasks_running.load(std::memory_order_acquire) == 0)
+            const bool inputs_ready = g_tasks_running.load(std::memory_order_acquire) == 0;
+            if (inputs_ready)
             {
-                image_lock();
-                image_tables_copy_config_globals_in();
-                image_unlock();
+                int batch_status = input_batch_owner ?
+                    plugin_driver_reserve_input_scan(input_batch_owner, &input_batch) : 0;
+                if (batch_status == 0)
+                {
+                    image_lock();
+                    if (input_batch_owner)
+                        batch_status = journal_commit_input_batch(input_batch.writes, input_batch.count);
+                    if (batch_status == 0)
+                        image_tables_copy_config_globals_in();
+                    image_unlock();
+                }
+                if (batch_status != 0)
+                {
+                    log_error("Native input batch rejected: stopping before IEC scan release");
+                    g_task_fault.store(true, std::memory_order_release);
+                    fault_stop_claimed = plc_claim_transition(PLC_STATE_STOPPED);
+                    break;
+                }
             }
 
             bool released_any = false;
@@ -1226,6 +1247,9 @@ void *plc_cycle_thread(void *arg)
                 long cc               = c->completed.load(std::memory_order_acquire);
                 if (r == cc)
                 {
+                    /* A worker may finish after the quiescence check. Wait
+                     * for the next tick to deliver a complete input batch. */
+                    if (input_batch_owner && !inputs_ready) continue;
                     /* Worker idle (caught up) → stamp time, count it in flight,
                      * and release. The fetch_add must happen-before sem_post so
                      * the worker's matching worker_scan_done() can never drive
