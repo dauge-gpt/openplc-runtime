@@ -17,6 +17,7 @@
 #include "../drivers/plugin_driver.h"
 #include "debug_handler.h"
 #include "plc_state_manager.h"
+#include "plc_boot.h"
 #include "plc_switch.h"
 #include "scan_cycle_manager.h"
 #include "unix_socket.h"
@@ -333,6 +334,11 @@ void handle_unix_socket_commands(const char *command, char *response, size_t res
     }
     else if (strcmp(command, "START") == 0)
     {
+        if (plc_boot_is_managed())
+        {
+            snprintf(response, response_size, "START:ERROR_MANAGED_BOOT_LOCKED\n");
+            return;
+        }
         PLCState current_state       = plc_get_state();
         const plc_switch_gate_t gate = plc_switch_gate();
         // Hardware is authoritative: refuse rather than queue, so the editor

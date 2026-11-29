@@ -412,6 +412,28 @@ static void test_null_driver()
     CHECK(g_calls.empty(), "nothing touched");
 }
 
+static void test_managed_boot()
+{
+    std::printf("managed boot leaves PLC stopped with or without a VPP\n");
+    /* The process never clears this latch, so run these cases last. */
+    plc_boot_enable_managed_mode();
+    CHECK(plc_boot_is_managed(), "managed mode latched");
+    for (const auto plugin : {SwitchPlugin::None, SwitchPlugin::ReportsRun})
+    {
+        for (const bool safe_mode : {false, true})
+        {
+            reset(plugin);
+            CHECK(boot(safe_mode) == PLC_BOOT_START_HELD_MANAGED,
+                  "managed policy holds startup before the switch gate");
+            CHECK(!g_vpp_loaded, "stored program's VPP stays inactive");
+            CHECK(std::find(g_calls.begin(), g_calls.end(), "hmi") == g_calls.end(),
+                  "stored program's HMI stays inactive");
+            CHECK(g_transitions.empty(), "boot did not enter the start transition");
+            CHECK(g_state == PLC_STATE_STOPPED, "PLC remains STOPPED");
+        }
+    }
+}
+
 int main()
 {
     test_switch_stop_at_boot();
@@ -426,6 +448,7 @@ int main()
     test_owner_reports_run_within_the_wait();
     test_owner_reports_stop_within_the_wait();
     test_plugin_start_refused_while_unknown();
+    test_managed_boot();
     join_reporter();
 
     if (g_failures == 0)

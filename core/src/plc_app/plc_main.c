@@ -87,6 +87,10 @@ int main(int argc, char *argv[])
         {
             after_fault = true;
         }
+        else if (strcmp(argv[i], "--vx-managed-boot") == 0)
+        {
+            plc_boot_enable_managed_mode();
+        }
     }
 
     // Initialize logging system
@@ -195,8 +199,8 @@ int main(int argc, char *argv[])
             return EXIT_FAILURE;
         }
 
-        // Includes the program's VPP plugins (not in safe mode), so a plugin
-        // owning the mode switch reports it before the auto-start below.
+        // On a standalone boot include the program's VPP plugins except in
+        // safe mode. Managed boot leaves the stored program's VPP inactive.
         // Plugin run/stop requests stay held until plc_boot_autostart().
         plc_boot_init_plugins(plugin_driver, !safe_mode);
 
@@ -211,7 +215,7 @@ int main(int argc, char *argv[])
     }
 
     // Before the socket exists, so no command can claim a transition underneath.
-    if (safe_mode)
+    if (safe_mode && !plc_boot_is_managed())
     {
         log_info("Runtime started in SAFE MODE - PLC program will not be loaded");
         log_info("Upload a corrected program to recover");
@@ -233,6 +237,11 @@ int main(int argc, char *argv[])
                 plc_publish_final_state(PLC_STATE_ERROR);
             }
         }
+    }
+    else if (after_fault && plc_boot_is_managed())
+    {
+        log_error("Previous managed run ended in an unrecoverable watchdog fault. "
+                  "PLC left STOPPED for supervisor recovery");
     }
 
     if (dispatcher_stats_init(&plc_dispatcher_stats) != 0)

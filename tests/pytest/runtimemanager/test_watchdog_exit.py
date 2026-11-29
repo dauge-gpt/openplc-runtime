@@ -95,3 +95,31 @@ def test_start_runtime_process_passes_fault_flag(monkeypatch: pytest.MonkeyPatch
 
     mgr._start_runtime_process(safe_mode=True)
     assert popen.call_args.args[0] == ["/opt/plc_main", "--safe-mode"]
+
+
+def test_managed_manager_spawns_locked_on_start_and_restarts(tmp_path, monkeypatch) -> None:
+    mgr = rm.RuntimeManager("/opt/plc_main", str(tmp_path / "command"), str(tmp_path / "log"),
+                            managed_boot=True)
+    search = MagicMock()
+    monkeypatch.setattr(mgr, "find_running_process", search)
+    monkeypatch.setattr(mgr, "_safe_start_log_server", MagicMock())
+    monkeypatch.setattr(mgr, "_connect_runtime_socket_when_ready", MagicMock())
+    monkeypatch.setattr(mgr.monitor_thread, "is_alive", lambda: True)
+    popen = MagicMock()
+    monkeypatch.setattr(rm.subprocess, "Popen", popen)
+
+    mgr.start()
+    search.assert_not_called()
+    assert popen.call_args.args[0] == ["/opt/plc_main", "--vx-managed-boot"]
+
+    mgr._start_runtime_process(safe_mode=True, after_fault=True)
+    assert popen.call_args.args[0] == ["/opt/plc_main", "--vx-managed-boot", "--safe-mode", "--fault"]
+
+
+def test_managed_manager_refuses_start_without_sending_it(monkeypatch) -> None:
+    mgr = rm.RuntimeManager("/opt/plc_main", "/tmp/x.sock", "/tmp/y.sock", managed_boot=True)
+    send = MagicMock()
+    monkeypatch.setattr(mgr.runtime_socket, "send_and_receive", send)
+
+    assert mgr.start_plc() == rm.MANAGED_BOOT_START_REFUSAL
+    send.assert_not_called()

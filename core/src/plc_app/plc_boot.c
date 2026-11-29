@@ -19,6 +19,18 @@
 #include "unix_socket.h"
 #include "utils/log.h"
 
+static bool managed_boot = false;
+
+void plc_boot_enable_managed_mode(void)
+{
+    managed_boot = true;
+}
+
+bool plc_boot_is_managed(void)
+{
+    return managed_boot;
+}
+
 int plc_boot_init_plugins(plugin_driver_t *driver, bool load_program_plugins)
 {
     if (!driver)
@@ -28,6 +40,7 @@ int plc_boot_init_plugins(plugin_driver_t *driver, bool load_program_plugins)
 
     int rc = 0;
     plugin_driver_hold_plc_requests(true);
+    load_program_plugins = load_program_plugins && !plc_boot_is_managed();
 
     if (plugin_driver_load_config(driver, PLC_BOOT_PLUGINS_CONF) != 0)
     {
@@ -63,6 +76,12 @@ int plc_boot_init_plugins(plugin_driver_t *driver, bool load_program_plugins)
 
 static plc_boot_start_t decide_autostart(bool safe_mode)
 {
+    if (plc_boot_is_managed())
+    {
+        log_info("Managed runtime boot: leaving PLC STOPPED");
+        return PLC_BOOT_START_HELD_MANAGED;
+    }
+
     if (safe_mode)
     {
         return PLC_BOOT_START_SKIPPED_SAFE_MODE;

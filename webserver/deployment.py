@@ -21,6 +21,7 @@ class Deployment:
     api_address: str
     api_port: int
     tls_context: ssl.SSLContext | None
+    managed_boot: bool
 
 
 def _absolute_file(variable: str, value: str) -> Path:
@@ -73,4 +74,11 @@ def read_deployment(runtime_dir: Path) -> Deployment:
             and len(configured_port) <= 5 and 1 <= int(configured_port) <= 65535):
         raise ValueError("OPENPLC_API_PORT must be a decimal port between 1 and 65535")
 
-    return Deployment(plc_main, plc_socket, log_socket, api_address, int(configured_port), _tls_context())
+    managed_boot = os.environ.get("OPENPLC_VX_MANAGED_BOOT", "0")
+    if managed_boot not in {"0", "1"}:
+        raise ValueError("OPENPLC_VX_MANAGED_BOOT must be 0 or 1")
+
+    return Deployment(
+        plc_main, plc_socket, log_socket, api_address, int(configured_port), _tls_context(),
+        managed_boot == "1",
+    )

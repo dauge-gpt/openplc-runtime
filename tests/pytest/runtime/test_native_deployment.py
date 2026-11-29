@@ -27,6 +27,7 @@ class NativeDeploymentTests(unittest.TestCase):
         self.assertEqual(settings.api_address, "0.0.0.0")
         self.assertEqual(settings.api_port, 8443)
         self.assertIsNone(settings.tls_context)
+        self.assertFalse(settings.managed_boot)
 
     def test_explicit_http_and_process_settings(self):
         main_program = self.directory / "plc_main"
@@ -35,6 +36,7 @@ class NativeDeploymentTests(unittest.TestCase):
             "OPENPLC_PLC_MAIN_PATH": str(main_program),
             "OPENPLC_API_BIND_ADDRESS": "127.0.0.1",
             "OPENPLC_API_PORT": "9443",
+            "OPENPLC_VX_MANAGED_BOOT": "1",
         }, clear=True):
             settings = read_deployment(self.directory)
         self.assertEqual(settings.plc_main_path, str(main_program))
@@ -42,6 +44,7 @@ class NativeDeploymentTests(unittest.TestCase):
         self.assertEqual(settings.log_socket, str(self.directory / "log_runtime.socket"))
         self.assertEqual(settings.api_address, "127.0.0.1")
         self.assertEqual(settings.api_port, 9443)
+        self.assertTrue(settings.managed_boot)
 
     def test_rejects_invalid_network_and_executable_inputs(self):
         for key, value in [
@@ -50,6 +53,8 @@ class NativeDeploymentTests(unittest.TestCase):
             ("OPENPLC_API_PORT", "https"),
             ("OPENPLC_API_BIND_ADDRESS", "https://localhost"),
             ("OPENPLC_PLC_MAIN_PATH", "./build/plc_main"),
+            ("OPENPLC_VX_MANAGED_BOOT", "true"),
+            ("OPENPLC_VX_MANAGED_BOOT", ""),
         ]:
             with self.subTest(key=key, value=value), patch.dict(os.environ, {key: value}, clear=True):
                 with self.assertRaisesRegex(ValueError, key):

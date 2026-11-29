@@ -56,8 +56,22 @@ The Vx fork accepts these environment settings when starting `python3 -m webserv
 | `OPENPLC_API_BIND_ADDRESS` | Literal address of the HTTPS listener. IPv4 LAN discovery uses the same address. IPv6 listeners use direct connections. | `0.0.0.0` |
 | `OPENPLC_API_PORT` | TCP port from `1` to `65535`, also advertised by IPv4 LAN discovery when enabled. | `8443` |
 | `OPENPLC_API_TLS_CERT`, `OPENPLC_API_TLS_KEY` | Paired absolute paths to pre-provisioned, readable PEM files containing the certificate chain and an unencrypted service key. | Upstream self-signed identity alongside `webserver/app.py` |
+| `OPENPLC_VX_MANAGED_BOOT` | `1` keeps the native core in `STOPPED` on boot and crash recovery. `0` selects the standalone lifecycle. | `0` |
 
 Invalid configured settings or a TLS pair that cannot be loaded stop startup before launching `plc_main`. The provisioned certificate must cover the DNS name or IP that the Editor uses. The service reads the files at startup, so restart the service after a certificate rotation. Its working directory must contain the ordinary OpenPLC program build and upload paths. Optional HMI and fieldbus plugins retain their own configuration contracts. The command socket, log socket and watchdog marker share `OPENPLC_RUNTIME_DIR` across native process restarts.
+
+In managed boot the API launches `plc_main --vx-managed-boot` for the first
+start and every watchdog or crash recovery. Use `plc_main` and the API from the
+same VX build. The API launches its own process instead of searching for an
+existing executable. The native core leaves the stored program's VPP and HMI
+inactive and refuses attempts to enter `RUNNING`, including requests from
+plugins. A watchdog fault remains visible in the boot log. This startup mode
+leaves the supervisor responsible for transport fail-safe.
+
+Managed START returns HTTP 423 with code `managed_boot_locked`. Direct Unix
+socket START returns `START:ERROR_MANAGED_BOOT_LOCKED`. PING and STATUS remain
+available. Enabling managed mode configures the STOPPED boot policy only. A
+future authenticated supervisor permit must govern any release from STOPPED.
 
 ### Manual Dependency Installation
 

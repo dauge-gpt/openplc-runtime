@@ -23,14 +23,21 @@ typedef enum
     PLC_BOOT_START_HELD_BY_SWITCH,
     PLC_BOOT_START_BEGUN,
     PLC_BOOT_START_FAILED,
-    PLC_BOOT_START_HELD_SWITCH_UNKNOWN
+    PLC_BOOT_START_HELD_SWITCH_UNKNOWN,
+    PLC_BOOT_START_HELD_MANAGED
 } plc_boot_start_t;
+
+/* Latch the native startup policy before creating any worker. Only a new
+ * plc_main process can change the policy. A managed START permit is a
+ * separate interface and does not exist in this implementation. */
+void plc_boot_enable_managed_mode(void);
+bool plc_boot_is_managed(void);
 
 /**
  * @brief Load and init() the plugins before the boot auto-start decision.
  *
- * Loads plugins.conf and, when @p load_program_plugins is true (not safe mode),
- * the program's vpp_plugins.conf, then calls init() on all of them. Plugin
+ * Loads plugins.conf and, when @p load_program_plugins is true and the native
+ * boot is standalone, the program's vpp_plugins.conf, then calls init(). Plugin
  * start/stop requests are held from here until plc_boot_autostart() has
  * decided, so a plugin that reports its mode switch from init() only stores the
  * position and plc_boot_autostart() acts on it. Always pair this call with
@@ -43,14 +50,15 @@ typedef enum
 int plc_boot_init_plugins(plugin_driver_t *driver, bool load_program_plugins);
 
 /**
- * @brief Boot auto-start: begin a start unless in safe mode or the switch gate is not RUN.
+ * @brief Standalone auto-start after the switch gate reports RUN.
  *
  * Must run after plc_boot_init_plugins(), so the switch gate holds the position
  * the plugins reported rather than its RUN default. While a switch owner has not
  * reported since its init, waits up to PLC_SWITCH_REPORT_WAIT_MS inside the
  * request hold; still UNKNOWN then, it logs "no switch owner has reported a
  * position" and leaves the PLC stopped. Releases the plugin request hold on
- * every path. When the start was held, the gate is checked again after the
+ * every path. In managed boot and safe mode, no start is attempted. When a
+ * standalone start was held by the switch, the gate is checked again after the
  * release: a flip to RUN while requests were held then starts the PLC here,
  * since its own request was dropped. A flip to STOP after a begun start is
  * corrected by the switch-movement reconciliation once the start lands.

@@ -36,6 +36,7 @@ from webserver.access import (
 )
 from webserver.database import db
 from webserver.logger import get_logger
+from webserver.runtimemanager import MANAGED_BOOT_START_REFUSAL
 from webserver.version import MIN_EDITOR_VERSION, RUNTIME_VERSION
 
 logger, buffer = get_logger("logger", use_buffer=True)
@@ -1243,6 +1244,8 @@ def restapi_plc_get(command):
     try:
         data = request.args.to_dict()
         result = _handler_callback_get(command, data)
+        if command == "start-plc" and result.get("status") == MANAGED_BOOT_START_REFUSAL:
+            return jsonify({**result, "code": "managed_boot_locked"}), 423
         return jsonify(result), 200
     except Exception as e:
         # logger.error("Error in restapi_plc_get: %s", e)

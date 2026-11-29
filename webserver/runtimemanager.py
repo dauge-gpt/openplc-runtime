@@ -43,14 +43,16 @@ RUNTIME_SHUTDOWN_TIMEOUT_S = 15
 RUNTIME_SOCKET_WAIT_S = 10.0
 
 START_REPLY_TIMEOUT_S = 15.0
+MANAGED_BOOT_START_REFUSAL = "START:ERROR_MANAGED_BOOT_LOCKED\n"
 
 
 class RuntimeManager:
-    def __init__(self, runtime_path, plc_socket, log_socket, print_debug=False):
+    def __init__(self, runtime_path, plc_socket, log_socket, print_debug=False, *, managed_boot=False):
         self.runtime_path = runtime_path
         self.plc_socket = plc_socket
         self.log_socket = log_socket
         self.print_debug = print_debug
+        self.managed_boot = managed_boot
         self.process = None
         self.log_server = UnixLogServer(log_socket)
         self.runtime_socket = SyncUnixClient(plc_socket)
@@ -164,8 +166,8 @@ class RuntimeManager:
             except OSError as e:
                 logger.error("Failed to create directory for log socket: %s", e)
 
-        # Start runtime process if not already running
-        running_process = self.find_running_process()
+        # A managed core must have been started with the managed boot flag.
+        running_process = None if self.managed_boot else self.find_running_process()
         if running_process:
             logger.info("Found existing PLC runtime process with PID %d", running_process.pid)
             self.process = running_process
@@ -173,16 +175,7 @@ class RuntimeManager:
             self._safe_connect_runtime_socket()
         else:
             logger.info("Starting PLC runtime core...")
-            self._safe_start_log_server()
-            try:
-                cmd = [self.runtime_path]
-                if self.print_debug:
-                    cmd.append("--print-debug")
-                self.process = subprocess.Popen(cmd)
-            except (OSError, subprocess.SubprocessError) as e:
-                logger.error("Failed to start PLC runtime process: %s", e)
-                self.process = None
-            self._connect_runtime_socket_when_ready()
+            self._start_runtime_process()
 
         # Start monitor thread
         if not self.monitor_thread.is_alive():
@@ -208,6 +201,8 @@ class RuntimeManager:
         self._safe_start_log_server()
         try:
             cmd = [self.runtime_path]
+            if self.managed_boot:
+                cmd.append("--vx-managed-boot")
             if self.print_debug:
                 cmd.append("--print-debug")
             if safe_mode:
@@ -368,6 +363,8 @@ class RuntimeManager:
         Waits up to START_REPLY_TIMEOUT_S for the reply: while a switch owner is
         registered, the runtime answers once the start's switch gate decided.
         """
+        if self.managed_boot:
+            return MANAGED_BOOT_START_REFUSAL
         try:
             return self.runtime_socket.send_and_receive("START\n", timeout=START_REPLY_TIMEOUT_S)
         except (OSError, socket.error) as e:
