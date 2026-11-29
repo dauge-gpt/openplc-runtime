@@ -44,6 +44,21 @@ This will:
 5. Compile the PLC runtime core (`build/plc_main`) and native plugins
 6. Install and start a systemd service (`openplc-runtime`) when systemd is available
 
+### Native service settings in the Vx fork
+
+The Vx fork accepts these environment settings when starting `python3 -m webserver.app`.
+
+| Setting | Value | Default |
+|---|---|---|
+| `OPENPLC_RUNTIME_DIR` | An absolute, service-owned directory for the core command and log sockets and watchdog fault marker. Linux socket paths may use up to 107 bytes, including the file name. | `/run/runtime` or its Linux alias `/var/run/runtime` |
+| `OPENPLC_PERSISTENT_DATA_DIR` | Existing Runtime setting for its database, `.env`, stored project snapshots and VPP state. | Platform-dependent per `webserver/config.py` |
+| `OPENPLC_PLC_MAIN_PATH` | Absolute path to the installed executable. The process inherits the API working directory. | `./build/plc_main` |
+| `OPENPLC_API_BIND_ADDRESS` | Literal address of the HTTPS listener. IPv4 LAN discovery uses the same address. IPv6 listeners use direct connections. | `0.0.0.0` |
+| `OPENPLC_API_PORT` | TCP port from `1` to `65535`, also advertised by IPv4 LAN discovery when enabled. | `8443` |
+| `OPENPLC_API_TLS_CERT`, `OPENPLC_API_TLS_KEY` | Paired absolute paths to pre-provisioned, readable PEM files containing the certificate chain and an unencrypted service key. | Upstream self-signed identity alongside `webserver/app.py` |
+
+Invalid configured settings or a TLS pair that cannot be loaded stop startup before launching `plc_main`. The provisioned certificate must cover the DNS name or IP that the Editor uses. The service reads the files at startup, so restart the service after a certificate rotation. Its working directory must contain the ordinary OpenPLC program build and upload paths. Optional HMI and fieldbus plugins retain their own configuration contracts. The command socket, log socket and watchdog marker share `OPENPLC_RUNTIME_DIR` across native process restarts.
+
 ### Manual Dependency Installation
 
 If you prefer manual installation:
@@ -484,12 +499,12 @@ RTOP-123
 
 The web server and PLC runtime communicate via Unix domain sockets:
 
-**Command Socket:** `/run/runtime/plc_runtime.socket`
+**Command Socket:** `/run/runtime/plc_runtime.socket` by default.
 - Synchronous request-response
 - Text-based protocol
 - Commands: START, STOP, STATUS, PING, STATS, DEBUG:<hex>, PLUGIN_CMD:<json>
 
-**Log Socket:** `/run/runtime/log_runtime.socket`
+**Log Socket:** `/run/runtime/log_runtime.socket` by default.
 - Asynchronous log streaming
 - Binary protocol with structured messages
 - Buffered when socket unavailable

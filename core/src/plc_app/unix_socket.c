@@ -10,6 +10,7 @@
 #include <string.h>
 #include <time.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
 
@@ -448,25 +449,19 @@ void handle_unix_socket_commands(const char *command, char *response, size_t res
     response[response_size - 1] = '\0';
 }
 
-void *unix_socket_thread(void *arg)
+struct unix_socket_server
 {
-    (void)arg;
-    int *server_fd_pt = (int *)arg;
+    int fd;
+    struct sockaddr_un address;
+};
+
+static void *unix_socket_thread(void *arg)
+{
+    struct unix_socket_server server = *(struct unix_socket_server *)arg;
+    free(arg);
+    int server_fd = server.fd;
     int client_fd;
     char command_buffer[COMMAND_BUFFER_SIZE];
-
-    if (server_fd_pt == NULL)
-    {
-        log_error("Server file descriptor is NULL");
-        return NULL;
-    }
-
-    int server_fd = *server_fd_pt;
-    if (server_fd < 0)
-    {
-        log_error("Failed to set up UNIX socket");
-        return NULL;
-    }
 
     while (keep_running)
     {
@@ -517,39 +512,45 @@ void *unix_socket_thread(void *arg)
         close(client_fd);
     }
 
-    close_unix_socket(server_fd);
+    close(server_fd);
+    unlink(server.address.sun_path);
+    log_info("UNIX socket server closed");
     return NULL;
 }
 
-void close_unix_socket(int server_fd)
+static bool remove_stale_socket(const char *socket_path)
 {
-    if (server_fd >= 0)
+    struct stat entry;
+    if (lstat(socket_path, &entry) != 0)
+        return errno == ENOENT;
+    if (!S_ISSOCK(entry.st_mode))
     {
-        close(server_fd);
-        unlink(SOCKET_PATH);
-        log_info("UNIX socket server closed");
+        errno = EEXIST;
+        return false;
     }
+    return unlink(socket_path) == 0;
 }
 
-int setup_unix_socket(void)
+int setup_unix_socket(const char *socket_path)
 {
-    int server_fd;
-    struct sockaddr_un address;
+    struct sockaddr_un address = {.sun_family = AF_UNIX};
+    size_t path_length = strlen(socket_path);
+    if (path_length >= sizeof address.sun_path)
+        return -1;
+    memcpy(address.sun_path, socket_path, path_length + 1);
 
-    // Remove any existing socket file
-    unlink(SOCKET_PATH);
+    if (!remove_stale_socket(socket_path))
+    {
+        log_error("Cannot replace socket path %s: %s", socket_path, strerror(errno));
+        return -1;
+    }
 
-    // Create socket
-    if ((server_fd = socket(AF_UNIX, SOCK_STREAM, 0)) < 0)
+    int server_fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (server_fd < 0)
     {
         log_error("Socket creation failed: %s", strerror(errno));
         return -1;
     }
-
-    // Configure socket address structure
-    memset(&address, 0, sizeof(address));
-    address.sun_family = AF_UNIX;
-    strncpy(address.sun_path, SOCKET_PATH, sizeof(address.sun_path) - 1);
 
     // Bind socket to the address
     if (bind(server_fd, (struct sockaddr *)&address, sizeof(address)) < 0)
@@ -564,22 +565,30 @@ int setup_unix_socket(void)
     {
         log_error("Socket listen failed: %s", strerror(errno));
         close(server_fd);
+        unlink(socket_path);
         return -1;
     }
 
-    log_info("UNIX socket server setup at %s", SOCKET_PATH);
-
-    // Create a thread to handle socket commands
-    pthread_t socket_thread;
-    int *fd_ptr = malloc(sizeof(int));
-    *fd_ptr     = server_fd;
-    if (pthread_create(&socket_thread, NULL, unix_socket_thread, fd_ptr) != 0)
+    struct unix_socket_server *server = malloc(sizeof *server);
+    if (!server)
     {
-        log_error("Failed to create UNIX socket thread: %s", strerror(errno));
+        log_error("Failed to allocate UNIX socket thread context");
         close(server_fd);
-        free(fd_ptr);
+        unlink(socket_path);
+        return -1;
+    }
+    *server = (struct unix_socket_server){.fd = server_fd, .address = address};
+    pthread_t socket_thread;
+    int result = pthread_create(&socket_thread, NULL, unix_socket_thread, server);
+    if (result != 0)
+    {
+        log_error("Failed to create UNIX socket thread: %s", strerror(result));
+        close(server_fd);
+        unlink(socket_path);
+        free(server);
         return -1;
     }
 
+    log_info("UNIX socket server setup at %s", socket_path);
     return 0;
 }

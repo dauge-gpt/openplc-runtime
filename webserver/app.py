@@ -28,8 +28,10 @@ import flask
 import flask_login
 
 from webserver import hardware_id, project_snapshot
+from webserver.config import RUNTIME_DIR
 from webserver.credentials import CertGen
 from webserver.debug_websocket import init_debug_websocket
+from webserver.deployment import read_deployment
 from webserver.discovery.discovery_routes import discovery_bp
 from webserver.discovery.network_discovery import responder as network_discovery_responder
 from webserver.etherdog_manager import EtherDogManager, legacy_ethercat_config_in_use
@@ -60,6 +62,7 @@ from webserver.restapi import (
 from webserver.runtimemanager import RuntimeManager
 
 logger, _ = get_logger("logger", use_buffer=True)
+deployment = read_deployment(RUNTIME_DIR)
 
 app = flask.Flask(__name__)
 app.secret_key = str(os.urandom(16))
@@ -75,13 +78,15 @@ login_manager.init_app(app)
 
 # EtherDOG first: plc_main's EtherCAT plugin reads the session file it writes, and a PLC that
 # auto-starts at boot needs the bus configured before its plugins start.
-etherdog_manager = EtherDogManager()
+etherdog_manager = EtherDogManager(run_dir=RUNTIME_DIR)
+if os.environ.get("OPENPLC_RUNTIME_DIR"):
+    os.environ.setdefault("ETHERDOG_SESSION_FILE", str(etherdog_manager.paths.session_file))
 etherdog_manager.start()
 
 runtime_manager = RuntimeManager(
-    runtime_path="./build/plc_main",
-    plc_socket="/run/runtime/plc_runtime.socket",
-    log_socket="/run/runtime/log_runtime.socket",
+    runtime_path=deployment.plc_main_path,
+    plc_socket=deployment.plc_socket,
+    log_socket=deployment.log_socket,
     print_debug=_print_debug,
 )
 
@@ -90,7 +95,8 @@ runtime_manager.start()
 # UDP discovery responder so the editor can find this runtime on the LAN.
 # Failure to bind is logged and ignored — discovery is a convenience, not a
 # hard dependency.
-network_discovery_responder.start()
+if ":" not in deployment.api_address:
+    network_discovery_responder.start(bind_address=deployment.api_address, api_port=deployment.api_port)
 
 # Store in Flask app config so blueprints can access via current_app
 # without triggering a re-import of this module (which would create
@@ -633,22 +639,19 @@ def run_https():
         ssl.SSLSocket.recv = _patched_recv
 
     try:
-        cert_gen = CertGen(hostname=HOSTNAME, ip_addresses=["127.0.0.1"])
-
-        # Check if certificate exists. If not, generate one
-        if not os.path.exists(CERT_FILE) or not os.path.exists(KEY_FILE):
-            # logger.info("Generating https certificate...")
-            logger.info("Generating https certificate...")
-            cert_gen.generate_self_signed_cert(cert_file=CERT_FILE, key_file=KEY_FILE)
-        else:
-            logger.warning("Credentials already generated!")
-
-        context = (CERT_FILE, KEY_FILE)
+        context = deployment.tls_context
+        if context is None:
+            if not os.path.exists(CERT_FILE) or not os.path.exists(KEY_FILE):
+                logger.info("Generating https certificate...")
+                CertGen(hostname=HOSTNAME, ip_addresses=["127.0.0.1"]).generate_self_signed_cert(
+                    cert_file=CERT_FILE, key_file=KEY_FILE
+                )
+            context = (CERT_FILE, KEY_FILE)
         socketio.run(
             app_restapi,
             debug=False,
-            host="0.0.0.0",
-            port=8443,
+            host=deployment.api_address,
+            port=deployment.api_port,
             ssl_context=context,
             use_reloader=False,
             log_output=False,
