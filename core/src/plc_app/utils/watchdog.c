@@ -16,6 +16,7 @@
 #include <unistd.h>
 
 #include "../plc_state_manager.h"
+#include "../runtime_paths.h"
 #include "../task_policy.h"
 #include "log.h"
 #include "utils.h"
@@ -25,6 +26,7 @@
 static atomic_llong g_dispatch_beat_ms;
 static atomic_llong g_dispatch_stall_ms;
 static const char *_Atomic g_fault_context;
+static const char *g_fault_marker = OPENPLC_RUNTIME_DEFAULT_DIR "/watchdog_fault";
 
 #define WATCHDOG_TICK_MS 100
 
@@ -64,7 +66,7 @@ void watchdog_fatal_exit(const char *reason)
     snprintf(msg, sizeof(msg), "Watchdog: %s%s%s. Exiting with code %d for a safe-mode restart",
              reason, context ? " during " : "", context ? context : "", PLC_EXIT_WATCHDOG_FAULT);
     log_emergency(msg);
-    int fd = open(PLC_WATCHDOG_FAULT_MARKER, O_CREAT | O_WRONLY | O_TRUNC, 0644);
+    int fd = open(g_fault_marker, O_CREAT | O_WRONLY | O_TRUNC, 0644);
     if (fd >= 0)
     {
         if (write(fd, msg, strnlen(msg, sizeof(msg))) < 0)
@@ -151,8 +153,9 @@ void *watchdog_thread(void *arg)
     return NULL;
 }
 
-int watchdog_init(void)
+int watchdog_init(const char *fault_marker)
 {
+    g_fault_marker = fault_marker;
     pthread_t wd_thread;
     if (pthread_create(&wd_thread, NULL, watchdog_thread, NULL) != 0)
     {
