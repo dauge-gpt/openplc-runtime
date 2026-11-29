@@ -27,6 +27,8 @@ class NativeDeploymentTests(unittest.TestCase):
         self.assertEqual(settings.api_address, "0.0.0.0")
         self.assertEqual(settings.api_port, 8443)
         self.assertIsNone(settings.tls_context)
+        self.assertFalse(settings.managed_boot)
+        self.assertIsNone(settings.plc_main_sha256)
 
     def test_explicit_http_and_process_settings(self):
         main_program = self.directory / "plc_main"
@@ -43,6 +45,25 @@ class NativeDeploymentTests(unittest.TestCase):
         self.assertEqual(settings.api_address, "127.0.0.1")
         self.assertEqual(settings.api_port, 9443)
 
+    @unittest.skipUnless(sys.platform == "linux", "managed native boot requires Linux")
+    def test_managed_boot_requires_an_explicit_release_digest(self):
+        executable = self.directory / "plc_main"
+        executable.touch(mode=0o755)
+        env = {"OPENPLC_VX_MANAGED_BOOT": "1", "OPENPLC_PLC_MAIN_PATH": str(executable)}
+        with patch.dict(os.environ, {"OPENPLC_VX_MANAGED_BOOT": "1"}, clear=True):
+            with self.assertRaisesRegex(ValueError, "OPENPLC_PLC_MAIN_PATH"):
+                read_deployment(self.directory)
+        for digest in ("", "A" * 64, "a" * 63):
+            with self.subTest(digest=digest), patch.dict(
+                os.environ, {**env, "OPENPLC_PLC_MAIN_SHA256": digest}, clear=True
+            ):
+                with self.assertRaisesRegex(ValueError, "OPENPLC_PLC_MAIN_SHA256"):
+                    read_deployment(self.directory)
+        with patch.dict(os.environ, {**env, "OPENPLC_PLC_MAIN_SHA256": "a" * 64}, clear=True):
+            settings = read_deployment(self.directory)
+        self.assertTrue(settings.managed_boot)
+        self.assertEqual(settings.plc_main_sha256, "a" * 64)
+
     def test_rejects_invalid_network_and_executable_inputs(self):
         for key, value in [
             ("OPENPLC_API_PORT", "0"),
@@ -50,6 +71,8 @@ class NativeDeploymentTests(unittest.TestCase):
             ("OPENPLC_API_PORT", "https"),
             ("OPENPLC_API_BIND_ADDRESS", "https://localhost"),
             ("OPENPLC_PLC_MAIN_PATH", "./build/plc_main"),
+            ("OPENPLC_VX_MANAGED_BOOT", "true"),
+            ("OPENPLC_VX_MANAGED_BOOT", ""),
         ]:
             with self.subTest(key=key, value=value), patch.dict(os.environ, {key: value}, clear=True):
                 with self.assertRaisesRegex(ValueError, key):

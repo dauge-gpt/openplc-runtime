@@ -88,6 +88,8 @@ runtime_manager = RuntimeManager(
     plc_socket=deployment.plc_socket,
     log_socket=deployment.log_socket,
     print_debug=_print_debug,
+    managed_boot=deployment.managed_boot,
+    plc_main_sha256=deployment.plc_main_sha256,
 )
 
 runtime_manager.start()
