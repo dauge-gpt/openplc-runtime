@@ -724,6 +724,44 @@ static void plc_outputs_off(void)
     log_info("Outputs forced to 0");
 }
 
+/* Called by the dispatcher with all released tasks out of run(). For the
+ * single-task VX path, a task that exited on an exception still decrements
+ * g_tasks_running but never increments completed. Its output is invalid. */
+static int retire_completed_scan(plugin_instance_t *output_owner)
+{
+    if (output_owner)
+    {
+        const PlcTaskCtx &task = plc_tasks[0];
+        if (!task.alive.load(std::memory_order_acquire) ||
+            task.completed.load(std::memory_order_acquire) !=
+                task.released.load(std::memory_order_relaxed))
+            return -1;
+    }
+
+    image_lock();
+    image_tables_copy_config_globals_out();
+    debug_write_journal_drain();
+    if (output_owner)
+        journal_apply_and_clear();
+    plc_retain_save();
+    image_unlock();
+
+    const unsigned dropped = journal_take_force_drops();
+    if (dropped > 0)
+        log_warn("[JOURNAL] %u force(s) named an address outside the image and were ignored this cycle",
+                 dropped);
+
+    if (output_owner)
+    {
+        if (plc_get_state() != PLC_STATE_RUNNING)
+            return 0;
+        if (output_owner->native_plugin->complete_vx_output_scan() != 0)
+            return -1;
+    }
+    if (plugin_driver) plugin_driver_cycle_end(plugin_driver);
+    return 0;
+}
+
 void *plc_cycle_thread(void *arg)
 {
     PluginManager *pm = (PluginManager *)arg;
@@ -935,6 +973,8 @@ void *plc_cycle_thread(void *arg)
     }
     if (base_ns == 0) base_ns = 20000000ULL;
     plugin_instance_t *input_batch_owner = plugin_driver_input_batch_owner(plugin_driver);
+    plugin_instance_t *output_scan_owner = input_batch_owner &&
+        input_batch_owner->native_plugin->complete_vx_output_scan ? input_batch_owner : nullptr;
     if (total_tasks == 0 || (input_batch_owner && total_tasks != 1))
     {
         if (input_batch_owner)
@@ -1149,6 +1189,11 @@ void *plc_cycle_thread(void *arg)
     bool     cycle_end_pending = false;   /* a frame's cycle_end not yet fired */
     size_t   stuck_idx         = SIZE_MAX;
     bool     fault_stop_claimed = false;
+    const auto stop_on_output_fault = [&fault_stop_claimed] {
+        log_error("Native output capture failed: stopping before IEC scan release");
+        g_task_fault.store(true, std::memory_order_release);
+        fault_stop_claimed = plc_claim_transition(PLC_STATE_STOPPED);
+    };
     plugin_input_batch_reservation_t input_batch;
     timespec next_tick;
     clock_gettime(CLOCK_MONOTONIC, &next_tick);
@@ -1194,14 +1239,23 @@ void *plc_cycle_thread(void *arg)
             /* Overrun: previous frame's cycle_end not yet retired. Fire
              * it before opening the new frame. Only path where cycle_end
              * lands on the task-wake hot path. */
-            if (cycle_end_pending)
+            if (cycle_end_pending && !output_scan_owner)
             {
                 image_lock();
                 image_unlock();
                 if (plugin_driver) plugin_driver_cycle_end(plugin_driver);
                 cycle_end_pending = false;
             }
-            if (plugin_driver)
+            if (cycle_end_pending && g_tasks_running.load(std::memory_order_acquire) == 0)
+            {
+                cycle_end_pending = false;
+                if (retire_completed_scan(output_scan_owner) != 0)
+                {
+                    stop_on_output_fault();
+                    break;
+                }
+            }
+            if (plugin_driver && !cycle_end_pending)
             {
                 const int64_t cycle_start_begin_ns = monotonic_ns();
                 plugin_driver_cycle_start(plugin_driver);
@@ -1212,7 +1266,8 @@ void *plc_cycle_thread(void *arg)
             /* Prime config-scope shared globals from the input image.
              * Guarded by quiescence (no overrunning task is in run())
              * to avoid racing a per-global mutex. */
-            const bool inputs_ready = g_tasks_running.load(std::memory_order_acquire) == 0;
+            const bool inputs_ready = !cycle_end_pending &&
+                g_tasks_running.load(std::memory_order_acquire) == 0;
             if (inputs_ready)
             {
                 int batch_status = input_batch_owner ?
@@ -1350,36 +1405,13 @@ void *plc_cycle_thread(void *arg)
                 g_tasks_running.load(std::memory_order_acquire) == 0)
             {
                 pthread_mutex_unlock(&done_mutex);
-                image_lock();          /* drain: commit this frame's outputs */
-                /* Journal config-scope globals before the drain copies
-                 * them to the image. Safe under quiescence; no per-global
-                 * mutex needed. */
-                image_tables_copy_config_globals_out();
-                /* Apply queued external writes/forces (debugger, OPC-UA) here:
-                 * g_tasks_running == 0 so no worker is mid-scan, and we hold
-                 * image_lock. Cheap no-op when nothing is queued. */
-                debug_write_journal_drain();
-                /* Retained values once per scan, under quiescence. The
-                 * plugin decides whether to actually commit now. */
-                plc_retain_save();
-                image_unlock();
-
-                /* Forces the drain had to drop, reported from OUTSIDE the
-                 * image lock and off the logging-under-lock path that
-                 * journal_buffer.c deliberately avoids. Rate-limited by
-                 * construction: reading the counter clears it, so a client
-                 * hammering one bad address gets one line per cycle rather
-                 * than one per entry. */
-                {
-                    const unsigned dropped = journal_take_force_drops();
-                    if (dropped > 0)
-                        log_warn("[JOURNAL] %u force(s) named an address outside the "
-                                 "image and were ignored this cycle",
-                                 dropped);
-                }
-                if (plugin_driver) plugin_driver_cycle_end(plugin_driver);
+                const int status = retire_completed_scan(output_scan_owner);
                 cycle_end_pending = false;
+                if (status != 0)
+                    stop_on_output_fault();
                 pthread_mutex_lock(&done_mutex);
+                if (status != 0)
+                    break;
                 continue;              /* now just wait out the deadline */
             }
             int rc = pthread_cond_timedwait(&done_cond, &done_mutex, &next_tick);

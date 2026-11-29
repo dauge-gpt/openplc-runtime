@@ -764,11 +764,13 @@ int plugin_driver_init(plugin_driver_t *driver)
     {
         plugin_instance_t *plugin = &driver->plugins[i];
         const plugin_funct_bundle_t *api = plugin->native_plugin;
-        if (!api || (!api->prepare_vx_input_scan && !api->set_vx_runtime_features))
+        if (!api || (!api->prepare_vx_input_scan && !api->set_vx_runtime_features &&
+                     !api->complete_vx_output_scan))
             continue;
         if (plugin != batch_owner || !api->set_vx_runtime_features || !api->start ||
             !plugin->config.enabled ||
-            api->set_vx_runtime_features(PLUGIN_VX_FEATURE_INPUT_BATCH) != 0)
+            api->set_vx_runtime_features(PLUGIN_VX_FEATURE_INPUT_BATCH |
+                                         PLUGIN_VX_FEATURE_COMPLETED_OUTPUT_SCAN) != 0)
         {
             log_error("Invalid native scan input batch owner: %s", plugin->config.name);
             return -1;
@@ -1836,6 +1838,8 @@ int native_plugin_get_symbols(plugin_instance_t *plugin)
         (plugin_set_vx_runtime_features_func_t)dlsym(handle, "set_vx_runtime_features");
     native_bundle->prepare_vx_input_scan =
         (plugin_prepare_vx_input_scan_func_t)dlsym(handle, "prepare_vx_input_scan");
+    native_bundle->complete_vx_output_scan =
+        (plugin_complete_vx_output_scan_func_t)dlsym(handle, "complete_vx_output_scan");
 
     // Store the native bundle and handle in the plugin instance
     plugin->native_plugin = native_bundle;

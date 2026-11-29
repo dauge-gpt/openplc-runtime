@@ -7,6 +7,7 @@
 #include <stdint.h>
 
 #define PLUGIN_VX_FEATURE_INPUT_BATCH UINT64_C(1)
+#define PLUGIN_VX_FEATURE_COMPLETED_OUTPUT_SCAN UINT64_C(2)
 #define PLUGIN_INPUT_BATCH_MAX_WRITES 1024u
 
 typedef struct {
@@ -30,5 +31,11 @@ typedef int (*plugin_input_batch_sink_t)(void *context,
 typedef int (*plugin_set_vx_runtime_features_func_t)(uint64_t features);
 typedef int (*plugin_prepare_vx_input_scan_func_t)(plugin_input_batch_sink_t reserve,
                                                   void *context);
+
+/* Optional export of the batch owner. Called after a successful single-task
+ * IEC scan has completed and its outputs and mailbox have been committed.
+ * Copy or enqueue a snapshot without blocking. A nonzero return stops the
+ * PLC before another IEC task is released. Shutdown frames are excluded. */
+typedef int (*plugin_complete_vx_output_scan_func_t)(void);
 
 #endif

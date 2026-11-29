@@ -707,6 +707,19 @@ readiness checks before startup. The batch interface carries prepared data
 within a scan. The plugin and supervisor own IPC authentication, freshness,
 map identity and physical output permits.
 
+The batch owner can export `complete_vx_output_scan` and check the
+`PLUGIN_VX_FEATURE_COMPLETED_OUTPUT_SCAN` bit. Runtime invokes this callback
+once after the IEC task successfully retires and output and mailbox writes
+are committed. It releases the image lock before invoking the callback so
+the plugin can take its own bounded snapshot. A task overrun defers capture
+until the previous scan completes. The forced-zero shutdown frame uses the
+ordinary plugin callbacks.
+
+Return zero after accepting or coalescing a validated snapshot. Return a
+nonzero result if capture fails so Runtime can stop before releasing another
+scan. The plugin owns permit revocation and supervisor notification on loss
+of valid feedback. Do not block, allocate or do socket writes in the callback.
+
 ## Error Handling
 
 ### Common Issues
