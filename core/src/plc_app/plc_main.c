@@ -6,6 +6,7 @@
 
 #include <dlfcn.h>
 #include <errno.h>
+#include <limits.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdatomic.h>
@@ -13,6 +14,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -21,6 +23,7 @@
 #include "plc_boot.h"
 #include "plc_state_manager.h"
 #include "plcapp_manager.h"
+#include "runtime_paths.h"
 #include "scan_cycle_manager.h"
 #include "task_policy.h"
 #include "unix_socket.h"
@@ -50,11 +53,40 @@ static void handle_sigusr1(int sig)
     (void)sig;
 }
 
+/* The supervised CLI passes the one FD used to execute this inode. Close it
+ * before any workers or loaded programs can inherit it. */
+static bool close_verified_executable_fd(const char *value)
+{
+    char *end = NULL;
+    errno = 0;
+    long fd = strtol(value, &end, 10);
+    if (*value < '0' || *value > '9' || *end != '\0' || errno || fd < 3 || fd > INT_MAX)
+        return false;
+
+    struct stat inherited, executing;
+    if (fstat((int)fd, &inherited) != 0 || stat("/proc/self/exe", &executing) != 0 ||
+        inherited.st_dev != executing.st_dev || inherited.st_ino != executing.st_ino)
+        return false;
+    return close((int)fd) == 0;
+}
+
 int main(int argc, char *argv[])
 {
     bool print_debug = false;
     bool safe_mode   = false;
     bool after_fault = false;
+    const char *verified_exec_fd = NULL;
+    char plc_socket_path[OPENPLC_RUNTIME_PATH_CAPACITY];
+    char log_socket_path[OPENPLC_RUNTIME_PATH_CAPACITY];
+    char watchdog_fault_marker[OPENPLC_RUNTIME_PATH_CAPACITY];
+
+    if (!openplc_runtime_path(plc_socket_path, sizeof plc_socket_path, "plc_runtime.socket") ||
+        !openplc_runtime_path(log_socket_path, sizeof log_socket_path, "log_runtime.socket") ||
+        !openplc_runtime_path(watchdog_fault_marker, sizeof watchdog_fault_marker, "watchdog_fault"))
+    {
+        fprintf(stderr, "OPENPLC_RUNTIME_DIR must be absolute and fit the Unix socket path limit\n");
+        return EXIT_FAILURE;
+    }
 
     // Check for command line arguments
     for (int i = 1; i < argc; i++)
@@ -75,6 +107,19 @@ int main(int argc, char *argv[])
         {
             after_fault = true;
         }
+        else if (strcmp(argv[i], "--vx-managed-boot") == 0)
+        {
+            plc_boot_enable_managed_mode();
+        }
+        else if (strncmp(argv[i], "--vx-verified-exec-fd=", sizeof("--vx-verified-exec-fd=") - 1) == 0)
+        {
+            verified_exec_fd = argv[i] + sizeof("--vx-verified-exec-fd=") - 1;
+        }
+    }
+    if (verified_exec_fd && (!plc_boot_is_managed() || !close_verified_executable_fd(verified_exec_fd)))
+    {
+        fprintf(stderr, "Managed PLC launch refused: executable descriptor does not match /proc/self/exe\n");
+        return PLC_EXIT_MANAGED_EXEC_UNVERIFIED;
     }
 
     // Initialize logging system
@@ -84,7 +129,7 @@ int main(int argc, char *argv[])
         log_set_level(LOG_LEVEL_DEBUG);
     }
 
-    if (log_init(LOG_SOCKET_PATH) < 0)
+    if (log_init(log_socket_path) < 0)
     {
         time_t now = time(NULL);
         struct tm t;
@@ -118,10 +163,10 @@ int main(int argc, char *argv[])
     // setter -- calling it with nothing loaded would just log a failed unload.
 
     bool skip_outputs_off = false;
-    if (access(PLC_WATCHDOG_FAULT_MARKER, F_OK) == 0)
+    if (access(watchdog_fault_marker, F_OK) == 0)
     {
         char reason[512] = {0};
-        FILE *marker     = fopen(PLC_WATCHDOG_FAULT_MARKER, "r");
+        FILE *marker     = fopen(watchdog_fault_marker, "r");
         if (marker)
         {
             size_t n  = fread(reason, 1, sizeof(reason) - 1, marker);
@@ -129,8 +174,8 @@ int main(int argc, char *argv[])
             fclose(marker);
         }
         skip_outputs_off = strstr(reason, PLC_FAULT_CONTEXT_BOOT_OUTPUTS_OFF) != NULL;
-        if (unlink(PLC_WATCHDOG_FAULT_MARKER) != 0)
-            log_warn("Could not remove %s: %s", PLC_WATCHDOG_FAULT_MARKER, strerror(errno));
+        if (unlink(watchdog_fault_marker) != 0)
+            log_warn("Could not remove %s: %s", watchdog_fault_marker, strerror(errno));
         safe_mode   = true;
         after_fault = true;
     }
@@ -141,7 +186,7 @@ int main(int argc, char *argv[])
     }
 
     // Initialize watchdog
-    if (watchdog_init() != 0)
+    if (watchdog_init(watchdog_fault_marker) != 0)
     {
         log_error("Failed to initialize watchdog");
         return -1;
@@ -183,8 +228,8 @@ int main(int argc, char *argv[])
             return EXIT_FAILURE;
         }
 
-        // Includes the program's VPP plugins (not in safe mode), so a plugin
-        // owning the mode switch reports it before the auto-start below.
+        // On a standalone boot include the program's VPP plugins except in
+        // safe mode. Managed boot leaves the stored program's VPP inactive.
         // Plugin run/stop requests stay held until plc_boot_autostart().
         plc_boot_init_plugins(plugin_driver, !safe_mode);
 
@@ -199,7 +244,7 @@ int main(int argc, char *argv[])
     }
 
     // Before the socket exists, so no command can claim a transition underneath.
-    if (safe_mode)
+    if (safe_mode && !plc_boot_is_managed())
     {
         log_info("Runtime started in SAFE MODE - PLC program will not be loaded");
         log_info("Upload a corrected program to recover");
@@ -222,6 +267,11 @@ int main(int argc, char *argv[])
             }
         }
     }
+    else if (after_fault && plc_boot_is_managed())
+    {
+        log_error("Previous managed run ended in an unrecoverable watchdog fault. "
+                  "PLC left STOPPED for supervisor recovery");
+    }
 
     if (dispatcher_stats_init(&plc_dispatcher_stats) != 0)
     {
@@ -231,7 +281,7 @@ int main(int argc, char *argv[])
 
     // Start the socket only now that the driver is fully built: every
     // socket command reaches into the driver.
-    if (setup_unix_socket() != 0)
+    if (setup_unix_socket(plc_socket_path) != 0)
     {
         log_error("Failed to set up UNIX socket");
         return -1;

@@ -5,16 +5,41 @@
 
 #include "image_tables.h"
 #include "journal_buffer.h"
+#include "lib/strucpp_abi.hpp"
 
 #include <cstdarg>
 #include <cstdio>
+#include <cstring>
+
+static uint32_t input_storage;
+static uint64_t memory_storage;
+static strucpp::LocatedVar descriptors[] = {
+    {strucpp::LocatedArea::Input, strucpp::LocatedSize::DWord, 17, 0, {}, &input_storage},
+    {strucpp::LocatedArea::Memory, strucpp::LocatedSize::LWord, 121, 0, {}, &memory_storage}
+};
+static void *global_located_storage[] = {&memory_storage};
+static const strucpp::LocatedVar *located_vars() { return descriptors; }
+static uint32_t located_count() { return 2; }
+static void *const *located_globals() { return global_located_storage; }
+static uint32_t located_global_count() { return 1; }
 
 extern "C" {
 void log_info(const char *, ...) {}
 void log_warn(const char *, ...) {}
 void log_error(const char *, ...) {}
 void log_debug(const char *, ...) {}
-void *plugin_manager_get_symbol(PluginManager *, const char *) { return nullptr; }
+void *plugin_manager_get_symbol(PluginManager *, const char *name)
+{
+    if (std::strcmp(name, "strucpp_get_located_vars") == 0)
+        return reinterpret_cast<void *>(located_vars);
+    if (std::strcmp(name, "strucpp_get_located_var_count") == 0)
+        return reinterpret_cast<void *>(located_count);
+    if (std::strcmp(name, "strucpp_get_located_globals") == 0)
+        return reinterpret_cast<void *>(located_globals);
+    if (std::strcmp(name, "strucpp_get_located_global_count") == 0)
+        return reinterpret_cast<void *>(located_global_count);
+    return nullptr;
+}
 void *plugin_manager_try_get_symbol(PluginManager *, const char *) { return nullptr; }
 void journal_apply_and_clear(void) {}
 int  journal_write_bool(journal_buffer_type_t, uint16_t, uint8_t, bool) { return 0; }
@@ -38,9 +63,40 @@ static int g_failures = 0;
         }                                                                                          \
     } while (0)
 
+static int validate_locations(const plugin_program_location_t *locations, size_t count)
+{
+    CHECK(count == 2, "locations come from the generated program list");
+    if (count == 2) {
+        const auto &input = locations[0];
+        const auto &memory = locations[1];
+        CHECK(input.table == IMAGE_TABLE_DINT_INPUT && input.index == 17 && input.bit == 0 &&
+                  input.configuration_global == 0, "input location and program-local scope");
+        CHECK(memory.table == IMAGE_TABLE_LINT_MEMORY && memory.index == 121 && memory.bit == 0 &&
+                  memory.configuration_global == 1, "memory location and configuration scope");
+    }
+    return 73;
+}
+
+static void check_program_locations()
+{
+    int handle = 0;
+    auto *const pm = reinterpret_cast<PluginManager *>(&handle);
+    CHECK(image_tables_validate_program_locations(pm, validate_locations) == 73,
+          "native program location hook status propagates");
+    global_located_storage[0] = nullptr;
+    CHECK(image_tables_validate_program_locations(pm, validate_locations) == -1,
+          "unbound configuration storage rejected before native hook");
+    global_located_storage[0] = &memory_storage;
+    descriptors[0].pointer = nullptr;
+    CHECK(image_tables_validate_program_locations(pm, validate_locations) == -1,
+          "unbound STruC++ descriptor rejected");
+    descriptors[0].pointer = &input_storage;
+}
+
 int main()
 {
     std::printf("image_tables: outputs forced to 0 on stop\n");
+    check_program_locations();
 
     // The tables are heap-allocated and each carries its own length, so the
     // image has to exist before anything can be bound into it. Deliberately

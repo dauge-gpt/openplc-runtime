@@ -11,6 +11,7 @@
 
 #include "../lib/plc_image_types.h"
 #include "plcapp_manager.h"
+#include "scan_input_batch.h"
 
 #ifdef __cplusplus
 extern "C"
@@ -147,6 +148,11 @@ extern "C"
      *  already sized and allocated the image. Reading them here made the floor
      *  a zero vector on every load. */
     void image_sizes_derive_floor(PluginManager *pm, image_sizes_t *out);
+
+    /* Present the loaded program's declared locations to a native validator.
+     * Image capacities and backing storage are not declarations. */
+    int image_tables_validate_program_locations(
+        PluginManager *pm, plugin_validate_vx_program_locations_func_t validate);
 
     /** Per table, the larger of the two. */
     void image_sizes_take_max(image_sizes_t *dst, const image_sizes_t *other);

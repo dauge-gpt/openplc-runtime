@@ -16,9 +16,10 @@ extern "C"
 
     /**
      * @brief Initialize the watchdog
+     * @param fault_marker Writable runtime marker path, valid until process exit
      * @return int 0 on success, -1 on failure
      */
-    int watchdog_init(void);
+    int watchdog_init(const char *fault_marker);
 
     /**
      * @brief Record a dispatcher tick. Called once per master tick while RUNNING.

@@ -133,6 +133,8 @@ typedef struct
     plugin_owns_mode_switch_func_t owns_mode_switch;
     plugin_set_vx_runtime_features_func_t set_vx_runtime_features;
     plugin_prepare_vx_input_scan_func_t prepare_vx_input_scan;
+    plugin_complete_vx_output_scan_func_t complete_vx_output_scan;
+    plugin_validate_vx_program_locations_func_t validate_vx_program_locations;
 } plugin_funct_bundle_t;
 
 // Plugin instance structure

@@ -59,12 +59,14 @@ def get_runtime_dir():
     On Linux in containers, use /var/run/runtime for Docker volume compatibility.
     On native Linux, use /var/run/runtime for ephemeral data (sockets).
 
-    ``OPENPLC_RUNTIME_DIR`` overrides the platform default (used by tests and
+    ``OPENPLC_RUNTIME_DIR`` overrides the platform default with an absolute path (used by tests and
     non-standard deployments so the path is not hard-coded to a read-only root).
     """
     override = os.environ.get("OPENPLC_RUNTIME_DIR")
     if override:
         runtime_dir = Path(override)
+        if not runtime_dir.is_absolute():
+            raise ValueError("OPENPLC_RUNTIME_DIR must be an absolute directory")
     elif platform.system() != "Linux":
         runtime_dir = Path("/run/runtime")
     else:
