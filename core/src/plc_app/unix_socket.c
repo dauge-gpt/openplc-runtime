@@ -334,7 +334,7 @@ void handle_unix_socket_commands(const char *command, char *response, size_t res
     }
     else if (strcmp(command, "START") == 0)
     {
-        if (plc_boot_is_managed())
+        if (plc_boot_start_is_locked())
         {
             snprintf(response, response_size, "START:ERROR_MANAGED_BOOT_LOCKED\n");
             return;
@@ -354,7 +354,7 @@ void handle_unix_socket_commands(const char *command, char *response, size_t res
             strncpy(response, "START:ERROR_ALREADY_RUNNING\n", response_size);
             log_error("Received START command but PLC is already RUNNING");
         }
-        else if (gate == PLC_SWITCH_GATE_UNKNOWN || plc_switch_has_owner())
+        else if (plc_boot_is_g1_simulation() || gate == PLC_SWITCH_GATE_UNKNOWN || plc_switch_has_owner())
         {
             start_awaiting_switch_gate(response, response_size);
         }

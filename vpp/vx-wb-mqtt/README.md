@@ -40,10 +40,17 @@ generated semantic ABI digest is
 `ab7dbceeb9a3dc85377bf99a8b277d76107025ceecaac5239fccfe8daa23840f`.
 Regenerate and review the AHU contract there before advancing the downstream pin.
 
+The I/O map is also a reviewed build input. CMake copies the exact bytes of
+`VX_AHU_IO_MAP_FILE`, verifies its pinned SHA256, and compiles that measured
+digest into HELLO. A full AHU checkout can use the sibling `data/io-map.json`
+default; isolated/exported builds must pass its explicit path. A missing map or
+even an additional newline fails configuration before a module can be built.
+
 ```sh
 cmake -S vpp/vx-wb-mqtt -B build/wb-vpp \
   -DCMAKE_BUILD_TYPE=Release \
-  -DVX_AHU_GENERATED_ABI_HEADER=/path/to/vx_ahu_project/migration/abi/generated/vx_ahu_abi.h
+  -DVX_AHU_GENERATED_ABI_HEADER=/path/to/vx_ahu_project/migration/abi/generated/vx_ahu_abi.h \
+  -DVX_AHU_IO_MAP_FILE=/path/to/vx_ahu_project/migration/data/io-map.json
 cmake --build build/wb-vpp --parallel 2
 ctest --test-dir build/wb-vpp --output-on-failure --no-tests=error
 ```
@@ -54,9 +61,57 @@ loader. The module requires the VX batch, completed-scan and program-location
 hooks, binds the loaded program's output image and validates its located addresses.
 The boot image can be smaller because it belongs to no loaded program.
 
-This module registers a software STOP interlock and refuses scan start and I/O
-hooks until a future integration connects an authenticated supervisor. The host
-test loads the module dynamically and exercises the SDK callbacks, including
-rejection of a missing feature, an incomplete image and a missing IEC address.
-An installable VPP requires the supervisor handshake, output queue, managed
-lifecycle and package provenance, followed by WB8.5 tests.
+## G1 isolated simulation session
+
+`plc_main --vx-g1-simulation` keeps cold boot STOPPED and permits an explicit
+START to load the test program. Before creating its scan thread the core
+requires exactly one initialized native VX provider, all three feature hooks,
+the complete program location map and the software switch in RUN. The switch
+can wait for at most two seconds during this load. A missing or failed module
+cannot start the program. The ordinary `--vx-managed-boot` remains fully locked;
+G1 is an explicit test mode, not the M03 managed lifecycle implementation.
+
+The VPP reports STOP in `init()`. Only a loaded program with a nonempty SDK
+`program_md5` can create its IPC worker. Configure the child process with:
+
+| Environment variable | Value |
+|---|---|
+| `VX_G1_IPC_PATH` | Absolute Unix seqpacket socket path, owned by the same UID, mode 0600 |
+| `VX_G1_SUPERVISOR_PID` | Exact supervisor PID; UID/GID and `/proc/PID/cgroup` must also match |
+| `VX_G1_BOOT_ID`, `VX_G1_SESSION_ID` | Canonical lower-case UUIDs generated for this run |
+| `VX_G1_EPOCH` | Decimal uint32 binding epoch |
+
+Without IPC configuration the module remains inert in STOP. Partial configuration
+fails init. The worker sends HELLO with the compiled Runtime SHA, plugin ABI
+`vx.wb.g1/1`, feature mask 7, exact map SHA256, application ABI SHA256 and the
+SDK's actual loaded-program MD5. The supervisor checks the actual program
+artifact separately; MD5 here identifies the SDK program and is not a security
+signature. An exported source build must pass `-DVX_G1_RUNTIME_SHA=<full SHA>`;
+a Git checkout reads its commit at configure time.
+
+ACCEPT must echo all identities, set `run_permit=true` and keep
+`physical_output_permit=false`. ACCEPT alone never opens the switch. The next
+complete INPUT_FRAME must match the epoch, declare simulation and include every
+host field except the locally sampled monotonic clock. Wire values are tuples
+`[field_index, type_enum, unsigned_bits_as_decimal_string]`, preserving REAL
+bits exactly. The envelope is protocol 1, type, boot_id, session_id, epoch,
+monotonically contiguous decimal-string seq, payload. Input payload contains
+produced_mono_ms, ttl_ms=100, frame_id and values. Unknown/duplicate keys, replay,
+invalid UTF-8, escaped NUL, mismatched identities and incomplete images fault.
+
+Four preallocated SPSC slots transfer prepared inputs and completed outputs
+between worker and scan. Scan hooks perform no parsing, allocation or socket
+operations. Full queues fault instead of dropping events or command results.
+OUTPUT_FRAME acknowledges the IEC mailbox's consumed frame only after a
+completed scan; it contains scan_seq, consumed_frame_id, produced_mono_ms,
+physical_output_permit=false and every IEC-owned value. A stale input (100 ms),
+connection loss, malformed packet or callback fault closes STOP and requests
+Runtime stop. A new init/connection/handshake is required; there is no reconnect
+that restores a prior permit. `stop_loop()` and `cleanup()` join the worker.
+
+CTest includes separate strict codec and real seqpacket worker tests in addition
+to image/SDK tests. The worker test covers a REAL -40 input, completed-output ACK,
+identity and permit mismatch, duplicate keys, future timestamps, missing values,
+NaN, replay, disconnect and expiry. This is bounded prototype evidence; WB8.5
+runtime/simulator evidence, production supervision, persistent event ACK and
+installation qualification remain separate acceptance steps.

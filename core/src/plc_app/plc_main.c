@@ -111,6 +111,10 @@ int main(int argc, char *argv[])
         {
             plc_boot_enable_managed_mode();
         }
+        else if (strcmp(argv[i], "--vx-g1-simulation") == 0)
+        {
+            plc_boot_enable_g1_simulation();
+        }
         else if (strncmp(argv[i], "--vx-verified-exec-fd=", sizeof("--vx-verified-exec-fd=") - 1) == 0)
         {
             verified_exec_fd = argv[i] + sizeof("--vx-verified-exec-fd=") - 1;

@@ -418,6 +418,7 @@ static void test_managed_boot()
     /* The process never clears this latch, so run these cases last. */
     plc_boot_enable_managed_mode();
     CHECK(plc_boot_is_managed(), "managed mode latched");
+    CHECK(plc_boot_start_is_locked(), "ordinary managed mode locks explicit starts");
     for (const auto plugin : {SwitchPlugin::None, SwitchPlugin::ReportsRun})
     {
         for (const bool safe_mode : {false, true})
@@ -432,6 +433,67 @@ static void test_managed_boot()
             CHECK(g_state == PLC_STATE_STOPPED, "PLC remains STOPPED");
         }
     }
+}
+
+static int g1_ok() { return 1; }
+static int g1_start() { return 0; }
+static int g1_features(uint64_t) { return 0; }
+static int g1_prepare(plugin_input_batch_sink_t, void *) { return 0; }
+static int g1_locations(const plugin_program_location_t *, size_t) { return 0; }
+
+static void test_g1_requires_initialized_provider()
+{
+    std::printf("G1 simulation holds boot and rejects absent or incomplete providers\n");
+    plc_boot_enable_g1_simulation();
+    CHECK(plc_boot_is_managed() && plc_boot_is_g1_simulation(), "G1 retains managed boot");
+    CHECK(!plc_boot_start_is_locked(), "G1 permits only the guarded load path");
+    reset(SwitchPlugin::ReportsRun);
+    CHECK(boot(false) == PLC_BOOT_START_HELD_MANAGED, "G1 never auto-starts");
+    CHECK(g_transitions.empty(), "G1 boot has no transition");
+
+    plugin_driver_t driver{};
+    plugin_funct_bundle_t api{};
+    CHECK(!plc_boot_g1_plugin_ready(nullptr), "NULL driver rejected");
+    CHECK(!plc_boot_g1_plugin_ready(&driver), "missing VPP rejected");
+    driver.plugin_count = 1;
+    auto &plugin = driver.plugins[0];
+    plugin.config.enabled = 1;
+    plugin.config.type = PLUGIN_TYPE_NATIVE;
+    plugin.native_plugin = &api;
+    plugin.initialized = 1;
+    api.start = g1_start;
+    api.owns_mode_switch = g1_ok;
+    api.set_vx_runtime_features = g1_features;
+    api.prepare_vx_input_scan = g1_prepare;
+    api.complete_vx_output_scan = g1_start;
+    api.validate_vx_program_locations = g1_locations;
+    CHECK(plc_boot_g1_plugin_ready(&driver), "complete initialized provider accepted");
+    plugin.initialized = 0;
+    CHECK(!plc_boot_g1_plugin_ready(&driver), "init failure rejected");
+    plugin.initialized = 1;
+    plugin.degraded = 1;
+    CHECK(!plc_boot_g1_plugin_ready(&driver), "degraded provider rejected");
+    plugin.degraded = 0;
+    plugin.detached = 1;
+    CHECK(!plc_boot_g1_plugin_ready(&driver), "detached provider rejected");
+    plugin.detached = 0;
+    plugin.config.enabled = 0;
+    CHECK(!plc_boot_g1_plugin_ready(&driver), "disabled provider rejected");
+    plugin.config.enabled = 1;
+    api.complete_vx_output_scan = nullptr;
+    CHECK(!plc_boot_g1_plugin_ready(&driver), "missing completed-output hook rejected");
+    api.complete_vx_output_scan = g1_start;
+    api.validate_vx_program_locations = nullptr;
+    CHECK(!plc_boot_g1_plugin_ready(&driver), "missing location validation rejected");
+    api.validate_vx_program_locations = g1_locations;
+    api.owns_mode_switch = nullptr;
+    CHECK(!plc_boot_g1_plugin_ready(&driver), "missing switch owner rejected");
+    api.owns_mode_switch = g1_ok;
+    driver.plugins[1] = plugin;
+    driver.plugin_count = 2;
+    CHECK(!plc_boot_g1_plugin_ready(&driver), "multiple providers rejected");
+    driver.plugins[1].native_plugin = nullptr;
+    CHECK(!plc_boot_g1_plugin_ready(&driver), "additional enabled driver rejected");
 }
 
 int main()
@@ -449,6 +511,7 @@ int main()
     test_owner_reports_stop_within_the_wait();
     test_plugin_start_refused_while_unknown();
     test_managed_boot();
+    test_g1_requires_initialized_provider();
     join_reporter();
 
     if (g_failures == 0)

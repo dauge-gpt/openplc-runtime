@@ -2,13 +2,16 @@
 
 #include "output_image.h"
 #include "program_locations.h"
+#include "g1_session.h"
 
 static struct wb_plugin {
     bool features_ready;
     bool sizes_ready;
     bool image_bound;
+    bool locations_valid;
     uint32_t sizes[IMAGE_TABLE_COUNT];
     vx_wb_output_image_t output;
+    vx_g1_session_t session;
 } plugin;
 
 int set_vx_runtime_features(uint64_t features)
@@ -38,7 +41,9 @@ int owns_mode_switch(void)
 int init(void *runtime_args)
 {
     const plugin_runtime_args_t *args = runtime_args;
+    vx_g1_session_cleanup(&plugin.session);
     plugin.image_bound = false;
+    plugin.locations_valid = false;
     vx_wb_output_detach(&plugin.output);
     if (!plugin.features_ready || !plugin.sizes_ready || !args || !args->set_switch_position) {
         return -1;
@@ -53,7 +58,9 @@ int init(void *runtime_args)
     if (args->log_info) {
         args->log_info("Wirenboard VPP initialized with the scan interlock held in STOP");
     }
-    return 0;
+    /* No program at boot: remain STOP without a fabricated program identity. */
+    if (!plugin.image_bound || !args->program_md5[0]) return 0;
+    return vx_g1_session_init(&plugin.session, args);
 }
 
 int validate_vx_program_locations(const plugin_program_location_t *locations, size_t count)
@@ -61,28 +68,36 @@ int validate_vx_program_locations(const plugin_program_location_t *locations, si
     if (!plugin.features_ready || !plugin.sizes_ready || !plugin.image_bound) {
         return -1;
     }
-    return vx_wb_program_validate_locations(locations, count);
+    plugin.locations_valid = vx_wb_program_validate_locations(locations, count) == 0;
+    return plugin.locations_valid ? 0 : -1;
 }
 
 int start_loop(void)
 {
-    /* The authenticated supervisor has no connection to this module yet. */
-    return -1;
+    return plugin.locations_valid && vx_g1_session_ready(&plugin.session) ? 0 : -1;
 }
 
 int prepare_vx_input_scan(plugin_input_batch_sink_t reserve, void *context)
 {
-    (void)reserve;
-    (void)context;
-    return -1;
+    if (!plugin.locations_valid) return -1;
+    return vx_g1_session_input(&plugin.session, reserve, context);
 }
 
 int complete_vx_output_scan(void)
 {
-    return -1;
+    if (!plugin.locations_valid) return -1;
+    return vx_g1_session_output(&plugin.session, &plugin.output);
+}
+
+int stop_loop(void)
+{
+    vx_g1_session_cleanup(&plugin.session);
+    if (plugin.session.args.set_switch_position) plugin.session.args.set_switch_position(0);
+    return 0;
 }
 
 void cleanup(void)
 {
+    stop_loop();
     plugin = (struct wb_plugin){0};
 }
