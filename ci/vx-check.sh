@@ -23,6 +23,7 @@ finish() {
 }
 trap finish EXIT
 python3 -m unittest discover -s ci -p test_python_lock.py -v 2>&1 | tee reports/python-lock-tests.log
+python3 -m unittest discover -s ci -p test_check_reports.py -v 2>&1 | tee reports/check-reports-tests.log
 python3 ci/check_python_lock.py
 python_venv=$(mktemp -d "$PWD/.ci-python.XXXXXX")
 python3 -m venv "$python_venv"
@@ -37,10 +38,10 @@ mkdir -p "$OPENPLC_PERSISTENT_DATA_DIR"
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release 2>&1 | tee reports/configure.log
 cmake --build build --parallel 2 2>&1 | tee reports/build.log
 bash tests/host/run.sh 2>&1 | tee reports/host.log
-python3 -m pytest tests/pytest -q -ra --junitxml=reports/webserver.xml \
+python3 -m pytest tests/pytest -q -ra --color=no --junitxml=reports/webserver.xml \
   --ignore=tests/pytest/plugins --ignore=tests/pytest/modbus_master \
   --ignore=tests/pytest/modbus_slave 2>&1 | tee reports/webserver.log
-python3 -m pytest -q -ra --junitxml=reports/plugins.xml \
+python3 -m pytest -q -ra --color=no --junitxml=reports/plugins.xml \
   tests/pytest/plugins/opcua/test_string_types.py \
   tests/pytest/plugins/opcua/test_read_status.py \
   tests/pytest/plugins/opcua/test_logger_lifetime.py \

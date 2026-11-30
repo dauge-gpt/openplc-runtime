@@ -15,7 +15,7 @@ import xml.etree.ElementTree as ET
 
 
 RUNTIME_EXCLUSIONS = [
-    "tests/pytest/plugins (except the five explicitly selected files)",
+    "tests/pytest/plugins (except the explicitly selected files)",
     "tests/pytest/modbus_master",
     "tests/pytest/modbus_slave",
 ]
@@ -23,6 +23,8 @@ PLUGIN_FILES = [
     "tests/pytest/plugins/opcua/test_string_types.py",
     "tests/pytest/plugins/opcua/test_read_status.py",
     "tests/pytest/plugins/opcua/test_logger_lifetime.py",
+    "tests/pytest/plugins/opcua/test_stop_lifecycle.py",
+    "tests/pytest/plugins/test_safe_buffer_access_invalidate.py",
     "tests/pytest/plugins/test_vpp_license_delivery.py",
     "tests/pytest/plugins/test_vpp_sibling_delivery.py",
 ]
@@ -95,7 +97,33 @@ def initialize(component, reports, source):
     write_json(reports / "limitations.json", limits)
 
 
-def junit(path):
+def pytest_subtests_match(root, suites, measured, declared_total, log):
+    # Pytest 9 counts passing subtest reports in tests=, while writing them
+    # into the parent's testcase. Reconcile only against its terminal totals.
+    if (log is None or root.tag != "testsuites" or root.get("name") != "pytest tests"
+            or len(suites) != 1 or suites[0].get("name") != "pytest"
+            or measured["failed"] or measured["errors"]):
+        return False
+    lines = log.read_text(encoding="utf-8").rstrip().splitlines()
+    if not lines:
+        return False
+    summary = re.fullmatch(r"(.+) in [0-9]+(?:\.[0-9]+)?s(?: \([0-9:]+\))?",
+                           lines[-1].strip(" ="))
+    if summary is None:
+        return False
+    outcomes = {}
+    for term in summary[1].split(", "):
+        outcome = re.fullmatch(r"([0-9]+) (passed|skipped|warnings?|subtests passed)", term)
+        if outcome is None or outcome[2] in outcomes:
+            return False
+        outcomes[outcome[2]] = int(outcome[1])
+    subtests_passed = outcomes.get("subtests passed", 0)
+    return (subtests_passed > 0 and outcomes.get("passed") == measured["passed"]
+            and outcomes.get("skipped", 0) == measured["skipped"]
+            and declared_total == measured["total"] + subtests_passed)
+
+
+def junit(path, pytest_log=None):
     root = ET.parse(path).getroot()
     require(root.tag in {"testsuite", "testsuites"}, "invalid JUnit root")
     suites = [root] if root.tag == "testsuite" else list(root.iter("testsuite"))
@@ -111,10 +139,13 @@ def junit(path):
                                             ("skipped", "skipped")) if case.find(tag) is not None]
             require(len(outcomes) <= 1, "ambiguous JUnit outcome")
             measured[outcomes[0] if outcomes else "passed"] += 1
-        for attribute, key in (("tests", "total"), ("failures", "failed"),
-                               ("errors", "errors"), ("skipped", "skipped")):
+        for attribute, key in (("failures", "failed"), ("errors", "errors"), ("skipped", "skipped")):
             require(int(suite.attrib.get(attribute, "0")) == measured[key],
                     f"JUnit {attribute} does not match testcase outcomes")
+        declared_total = int(suite.attrib.get("tests", "0"))
+        require(declared_total == measured["total"]
+                or pytest_subtests_match(root, suites, measured, declared_total, pytest_log),
+                "JUnit tests does not match testcase outcomes")
         for key in COUNT_KEYS:
             result[key] += measured[key]
     return counts(**result)
@@ -201,8 +232,8 @@ def finish(component, reports, exit_code, expected_counts=None):
               "baseline_counts_locked": expected_counts is not None}
     readers = {"jest": lambda: jest(reports / "jest.json", reports / "jest-plan.json")} if component == "editor" else {
         "host_executables": lambda: host(reports / "host.log", reports / "host-plan.json"),
-        "webserver": lambda: junit(reports / "webserver.xml"),
-        "selected_plugins": lambda: junit(reports / "plugins.xml"),
+        "webserver": lambda: junit(reports / "webserver.xml", reports / "webserver.log"),
+        "selected_plugins": lambda: junit(reports / "plugins.xml", reports / "plugins.log"),
         "bootloader": lambda: golang(reports / "bootloader.jsonl"),
     }
     try:
