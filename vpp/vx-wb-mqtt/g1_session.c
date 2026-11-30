@@ -181,6 +181,10 @@ static bool input(vx_g1_session_t *s, const cJSON *p)
             !number(cJSON_GetArrayItem(entry, 1), VX_AHU_LREAL, &type) ||
             !string_u64(cJSON_GetArrayItem(entry, 2), &bits)) return false;
         prepared[count++] = (vx_ahu_input_value_t){(vx_ahu_field_t)field, (vx_ahu_type_t)type, bits};
+        /* G1 may coalesce complete value snapshots. Queued edges and commands
+         * need a separate delivery/ACK contract and must never be superseded. */
+        if ((field == VX_AHU_FIELD_HOST_EDGE_COUNT || field == VX_AHU_FIELD_HOST_COMMAND_OP ||
+             field == VX_AHU_FIELD_HOST_COMMAND_SEQ) && bits != 0) return false;
         if (field == VX_AHU_FIELD_HOST_INPUT_FRAME_SEQ) frame_field = bits;
         if (field == VX_AHU_FIELD_HOST_IO_EPOCH) epoch_field = bits;
         if (field == VX_AHU_FIELD_HOST_HOST_FLAGS) flags = bits;
@@ -403,12 +407,17 @@ bool vx_g1_session_ready(vx_g1_session_t *s)
 int vx_g1_session_input(vx_g1_session_t *s, plugin_input_batch_sink_t reserve, void *context)
 {
     if (!vx_g1_session_ready(s)) return -1;
-    unsigned read = atomic_load_explicit(&s->input_read, memory_order_relaxed);
+    const unsigned read = atomic_load_explicit(&s->input_read, memory_order_relaxed);
     const unsigned write = atomic_load_explicit(&s->input_write, memory_order_acquire);
     if (read != write) {
-        s->active = s->inputs[read % VX_G1_QUEUE_SIZE];
+        /* G1 inputs are complete value snapshots, without queued edges. Use
+         * the newest published image so a startup backlog cannot consume its
+         * freshness budget on every later scan. Keep all captured slots owned
+         * by this consumer until the copy completes; the worker may publish
+         * subsequent slots, but cannot reuse this one before the release. */
+        s->active = s->inputs[(write - 1) % VX_G1_QUEUE_SIZE];
         s->have_active = true;
-        atomic_store_explicit(&s->input_read, read + 1, memory_order_release);
+        atomic_store_explicit(&s->input_read, write, memory_order_release);
     }
     const uint64_t now = mono_ms();
     if (!s->have_active || now < s->active.produced_ms || now - s->active.produced_ms >= 100 ||

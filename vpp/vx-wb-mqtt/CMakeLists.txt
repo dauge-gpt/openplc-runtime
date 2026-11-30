@@ -110,6 +110,15 @@ if(BUILD_TESTING)
     target_compile_options(vx-wb-g1-codec-test PRIVATE -Wall -Wextra -Werror -Wpedantic)
     add_test(NAME vx-wb-g1-codec COMMAND vx-wb-g1-codec-test)
 
+    add_executable(vx-wb-g1-input-queue-test tests/g1_input_queue_test.c "${runtime_root}/core/src/drivers/plugins/native/cjson/cJSON.c")
+    target_link_libraries(vx-wb-g1-input-queue-test PRIVATE vx-wb-input-image vx-wb-output-image Threads::Threads)
+    target_include_directories(vx-wb-g1-input-queue-test PRIVATE "${runtime_root}/core/src/drivers/plugins/native/cjson")
+    target_compile_definitions(vx-wb-g1-input-queue-test PRIVATE
+        VX_G1_RUNTIME_SHA="${VX_G1_RUNTIME_SHA}"
+        VX_G1_MAP_SHA256="${VX_G1_MAP_SHA256}")
+    target_compile_options(vx-wb-g1-input-queue-test PRIVATE -Wall -Wextra -Werror -Wpedantic)
+    add_test(NAME vx-wb-g1-input-queue COMMAND vx-wb-g1-input-queue-test)
+
     add_executable(vx-wb-g1-session-test tests/g1_session_test.c)
     target_link_libraries(vx-wb-g1-session-test PRIVATE vx-wb-g1-session)
     target_include_directories(vx-wb-g1-session-test PRIVATE "${runtime_root}/core/src/drivers/plugins/native/cjson")

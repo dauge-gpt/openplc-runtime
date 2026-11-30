@@ -63,7 +63,7 @@ int main(void)
     }
     /* Exercise the same complete input used by the real endpoint test. This
      * runs even in environments that prohibit creating Unix socket endpoints. */
-    static const int input_scenarios[] = {0, 4, 5, 6, 9};
+    static const int input_scenarios[] = {0, 4, 5, 6, 9, 10, 11, 12};
     for (size_t i = 0; i < sizeof input_scenarios / sizeof input_scenarios[0]; ++i) {
         const int scenario = input_scenarios[i];
         fresh(&session);
@@ -74,6 +74,22 @@ int main(void)
         root = envelope(&session, "INPUT_FRAME");
         cJSON_ReplaceItemInObjectCaseSensitive(root, "payload",
             g1_test_input_payload(scenario, mono_ms() + (scenario == 4 ? 1000 : 0)));
+        if (scenario >= 10) {
+            /* These are valid ABI commands/edges, rejected specifically by
+             * G1's value-only transport rather than by an unrelated field. */
+            const cJSON *values = item(item(root, "payload"), "values");
+            vx_ahu_input_value_t prepared[VX_AHU_FIELD_COUNT];
+            size_t count = 0;
+            for (const cJSON *row = values->child; row; row = row->next) {
+                uint64_t bits;
+                CHECK(string_u64(cJSON_GetArrayItem(row, 2), &bits));
+                prepared[count++] = (vx_ahu_input_value_t){
+                    (vx_ahu_field_t)cJSON_GetArrayItem(row, 0)->valueint,
+                    (vx_ahu_type_t)cJSON_GetArrayItem(row, 1)->valueint, bits};
+            }
+            vx_wb_input_image_t image;
+            CHECK(vx_wb_input_prepare(&image, prepared, count, NULL) == VX_AHU_INPUT_OK);
+        }
         bytes = cJSON_PrintUnformatted(root); CHECK(bytes);
         CHECK(receive_message(&session, bytes, strlen(bytes)) == (scenario == 0));
         CHECK(vx_g1_session_ready(&session) == (scenario == 0));

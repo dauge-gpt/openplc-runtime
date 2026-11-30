@@ -101,7 +101,13 @@ invalid UTF-8, escaped NUL, mismatched identities and incomplete images fault.
 
 Four preallocated SPSC slots transfer prepared inputs and completed outputs
 between worker and scan. Scan hooks perform no parsing, allocation or socket
-operations. Full queues fault instead of dropping events or command results.
+operations. At each scan, the input hook takes the newest completely published
+value snapshot and releases superseded snapshots after copying. This G1 policy
+rejects nonzero `host_edge_count`, `host_command_op` and `host_command_seq`
+before publication, so queued edges or commands cannot be superseded.
+It preserves the original production timestamp and the 100 ms deadline.
+Full queues still fault; completed outputs,
+events and command results are never coalesced.
 OUTPUT_FRAME acknowledges the IEC mailbox's consumed frame only after a
 completed scan; it contains scan_seq, consumed_frame_id, produced_mono_ms,
 physical_output_permit=false and every IEC-owned value. A stale input (100 ms),
@@ -109,8 +115,11 @@ connection loss, malformed packet or callback fault closes STOP and requests
 Runtime stop. A new init/connection/handshake is required; there is no reconnect
 that restores a prior permit. `stop_loop()` and `cleanup()` join the worker.
 
-CTest includes separate strict codec and real seqpacket worker tests in addition
-to image/SDK tests. The worker test covers a REAL -40 input, completed-output ACK,
+CTest includes separate strict codec, deterministic input freshness and real
+seqpacket worker tests in addition to image/SDK tests. The input test covers a
+75 ms startup backlog at a 20 ms producer/scan period, an expired older image
+with a fresh newest image, the unchanged expiry boundary and queue overflow.
+The worker test covers a REAL -40 input, completed-output ACK,
 identity and permit mismatch, duplicate keys, future timestamps, missing values,
 NaN, replay, disconnect and expiry. This is bounded prototype evidence; WB8.5
 runtime/simulator evidence, production supervision, persistent event ACK and

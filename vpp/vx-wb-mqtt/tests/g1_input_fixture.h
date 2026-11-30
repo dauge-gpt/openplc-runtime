@@ -25,6 +25,14 @@ static cJSON *g1_test_input_payload(int scenario, uint64_t produced_ms)
             bits = scenario == 6 ? UINT32_C(0x7fc00000) : UINT32_C(0xc2200000);
         if (field == VX_AHU_FIELD_HOST_INPUT_QUALITY_TS)
             bits = scenario == 9 ? VX_AHU_QUALITY_MISSING : VX_AHU_QUALITY_GOOD;
+        if (scenario == 10) {
+            if (field == VX_AHU_FIELD_HOST_EDGE_COUNT || field == VX_AHU_FIELD_HOST_EDGE_00_SEQ ||
+                field == VX_AHU_FIELD_HOST_EDGE_00_VALUE) bits = 1;
+            if (field == VX_AHU_FIELD_HOST_EDGE_00_CHANNEL_KIND_CODE)
+                bits = VX_AHU_FIELD_IO_INPUTS_TZ_ALARM; /* Valid digital edge. */
+        }
+        if (scenario == 11 && field == VX_AHU_FIELD_HOST_COMMAND_OP) bits = VX_AHU_COMMAND_AUTO;
+        if (scenario == 12 && field == VX_AHU_FIELD_HOST_COMMAND_SEQ) bits = 1;
         cJSON *entry = cJSON_CreateArray();
         cJSON_AddItemToArray(entry, cJSON_CreateNumber(field));
         cJSON_AddItemToArray(entry, cJSON_CreateNumber(vx_ahu_cells[field].type));
