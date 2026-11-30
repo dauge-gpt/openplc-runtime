@@ -40,10 +40,17 @@ generated semantic ABI digest is
 `ab7dbceeb9a3dc85377bf99a8b277d76107025ceecaac5239fccfe8daa23840f`.
 Regenerate and review the AHU contract there before advancing the downstream pin.
 
+The I/O map is also a reviewed build input. CMake copies the exact bytes of
+`VX_AHU_IO_MAP_FILE`, verifies its pinned SHA256, and compiles that measured
+digest into HELLO. A full AHU checkout can use the sibling `data/io-map.json`
+default; isolated/exported builds must pass its explicit path. A missing map or
+even an additional newline fails configuration before a module can be built.
+
 ```sh
 cmake -S vpp/vx-wb-mqtt -B build/wb-vpp \
   -DCMAKE_BUILD_TYPE=Release \
-  -DVX_AHU_GENERATED_ABI_HEADER=/path/to/vx_ahu_project/migration/abi/generated/vx_ahu_abi.h
+  -DVX_AHU_GENERATED_ABI_HEADER=/path/to/vx_ahu_project/migration/abi/generated/vx_ahu_abi.h \
+  -DVX_AHU_IO_MAP_FILE=/path/to/vx_ahu_project/migration/data/io-map.json
 cmake --build build/wb-vpp --parallel 2
 ctest --test-dir build/wb-vpp --output-on-failure --no-tests=error
 ```

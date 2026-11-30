@@ -17,6 +17,14 @@ endfunction()
 set(reviewed_dir "${CMAKE_CURRENT_BINARY_DIR}/reviewed-ahu")
 get_filename_component(generated_dir "${VX_AHU_GENERATED_ABI_HEADER}" DIRECTORY)
 get_filename_component(ahu_abi_dir "${generated_dir}/.." ABSOLUTE)
+set(VX_AHU_IO_MAP_FILE "${ahu_abi_dir}/../data/io-map.json" CACHE FILEPATH
+    "Exact reviewed AHU I/O map used by the supervisor")
+if(NOT EXISTS "${VX_AHU_IO_MAP_FILE}")
+    message(FATAL_ERROR "Set VX_AHU_IO_MAP_FILE to the reviewed AHU migration/data/io-map.json")
+endif()
+copy_reviewed_ahu_source("${VX_AHU_IO_MAP_FILE}" "${reviewed_dir}/io-map.json"
+    036d3b001662a90215c7e998b88b87005faff5fc523b3ab9dadd73fddd79f90d)
+file(SHA256 "${reviewed_dir}/io-map.json" VX_G1_MAP_SHA256)
 copy_reviewed_ahu_source("${VX_AHU_GENERATED_ABI_HEADER}" "${reviewed_dir}/vx_ahu_abi.h"
     af6fe1fa352a18c8e659445216fd10f21a5f079184863726786f64d238546d9f)
 copy_reviewed_ahu_source("${ahu_abi_dir}/native/input_batch.h" "${reviewed_dir}/input_batch.h"
@@ -71,7 +79,7 @@ target_include_directories(vx-wb-g1-session PRIVATE "${runtime_root}/core/src/dr
 target_link_libraries(vx-wb-g1-session PUBLIC vx-wb-input-image vx-wb-output-image Threads::Threads)
 target_compile_definitions(vx-wb-g1-session PRIVATE
     VX_G1_RUNTIME_SHA="${VX_G1_RUNTIME_SHA}"
-    VX_G1_MAP_SHA256="2ff9ae7b80d8f9be3a550afeb4d7b3a62041a7edfee492d8b71caee1746cc064")
+    VX_G1_MAP_SHA256="${VX_G1_MAP_SHA256}")
 target_compile_options(vx-wb-g1-session PRIVATE -Wall -Wextra -Werror -Wpedantic)
 set_target_properties(vx-wb-g1-session PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
@@ -82,12 +90,23 @@ set_target_properties(vx-wb-mqtt PROPERTIES PREFIX "")
 
 include(CTest)
 if(BUILD_TESTING)
+    add_test(NAME vx-wb-reviewed-map COMMAND "${CMAKE_COMMAND}"
+        "-DVX_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}"
+        "-DVX_ABI_HEADER=${VX_AHU_GENERATED_ABI_HEADER}"
+        "-DVX_MAP=${VX_AHU_IO_MAP_FILE}"
+        "-DVX_RUNTIME_SHA=${VX_G1_RUNTIME_SHA}"
+        "-DVX_TEST_DIR=${CMAKE_CURRENT_BINARY_DIR}/map-pin-test"
+        "-DVX_C_COMPILER=${CMAKE_C_COMPILER}"
+        "-DVX_GENERATOR=${CMAKE_GENERATOR}"
+        "-DVX_MAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/reviewed_map_test.cmake")
+
     add_executable(vx-wb-g1-codec-test tests/g1_codec_test.c "${runtime_root}/core/src/drivers/plugins/native/cjson/cJSON.c")
     target_link_libraries(vx-wb-g1-codec-test PRIVATE vx-wb-input-image vx-wb-output-image Threads::Threads)
     target_include_directories(vx-wb-g1-codec-test PRIVATE "${runtime_root}/core/src/drivers/plugins/native/cjson")
     target_compile_definitions(vx-wb-g1-codec-test PRIVATE
         VX_G1_RUNTIME_SHA="${VX_G1_RUNTIME_SHA}"
-        VX_G1_MAP_SHA256="2ff9ae7b80d8f9be3a550afeb4d7b3a62041a7edfee492d8b71caee1746cc064")
+        VX_G1_MAP_SHA256="${VX_G1_MAP_SHA256}")
     target_compile_options(vx-wb-g1-codec-test PRIVATE -Wall -Wextra -Werror -Wpedantic)
     add_test(NAME vx-wb-g1-codec COMMAND vx-wb-g1-codec-test)
 
