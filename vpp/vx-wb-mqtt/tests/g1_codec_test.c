@@ -2,6 +2,7 @@
 /* Compile the worker codec directly to exercise its private parser without
  * sockets. The IPC test separately exercises the built library and threads. */
 #include "../g1_session.c"
+#include "g1_input_fixture.h"
 
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "%d: %s\n", __LINE__, #c); exit(1); } } while (0)
 static void report_switch(int position) { (void)position; }
@@ -60,6 +61,29 @@ int main(void)
         if (scenario == 0) CHECK(!receive_message(&session, bytes, strlen(bytes))); /* replay */
         cJSON_free(bytes); cJSON_Delete(root);
     }
+    /* Exercise the same complete input used by the real endpoint test. This
+     * runs even in environments that prohibit creating Unix socket endpoints. */
+    static const int input_scenarios[] = {0, 4, 5, 6, 9};
+    for (size_t i = 0; i < sizeof input_scenarios / sizeof input_scenarios[0]; ++i) {
+        const int scenario = input_scenarios[i];
+        fresh(&session);
+        cJSON *root = accept_message(&session);
+        char *bytes = cJSON_PrintUnformatted(root); CHECK(bytes);
+        CHECK(receive_message(&session, bytes, strlen(bytes)));
+        cJSON_free(bytes); cJSON_Delete(root);
+        root = envelope(&session, "INPUT_FRAME");
+        cJSON_ReplaceItemInObjectCaseSensitive(root, "payload",
+            g1_test_input_payload(scenario, mono_ms() + (scenario == 4 ? 1000 : 0)));
+        bytes = cJSON_PrintUnformatted(root); CHECK(bytes);
+        CHECK(receive_message(&session, bytes, strlen(bytes)) == (scenario == 0));
+        CHECK(vx_g1_session_ready(&session) == (scenario == 0));
+        CHECK(atomic_load(&session.input_write) == (scenario == 0 ? 1u : 0u));
+        if (scenario == 0) {
+            CHECK(session.inputs[0].image.count == 374);
+            CHECK(session.inputs[0].frame == 1);
+        }
+        cJSON_free(bytes); cJSON_Delete(root);
+    }
     static const char *bad[] = {
         "{\"runtime_sha\\u0000junk\":\"a\"}", "{\"runtime_sha\":\"a\\u0000junk\"}",
         "{\"x\":\"\xc0\xaf\"}", "{\"x\":\"\xed\xa0\x80\"}", "{\"x\":\"\xf4\x90\x80\x80\"}",
@@ -70,6 +94,6 @@ int main(void)
     const unsigned char valid[] = "{\"x\":\"\xd0\x90\xe2\x82\xac\xf0\x90\x80\x80\"}";
     CHECK(valid_json_bytes(valid, sizeof valid - 1));
     CHECK(valid_json_bytes((const unsigned char *)"\"\\\\u0000\"", 9));
-    puts("G1 codec: identity, replay, duplicate keys, numeric types and UTF-8 passed");
+    puts("G1 codec: identity, replay, complete input/quality, numeric types and UTF-8 passed");
     return 0;
 }

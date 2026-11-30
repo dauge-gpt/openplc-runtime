@@ -11,6 +11,7 @@
 #include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
+#include "g1_input_fixture.h"
 
 #define CHECK(condition) do { if (!(condition)) { fprintf(stderr, "%d: %s\n", __LINE__, #condition); exit(1); } } while (0)
 static atomic_int switch_position, stop_count;
@@ -40,11 +41,6 @@ static bool wait_fault(vx_g1_session_t *s)
 {
     for (int i = 0; i < 600; ++i) { if (atomic_load(&s->fault) && atomic_load(&switch_position) == 0) return true; pause_ms(); }
     return false;
-}
-static void add_u64(cJSON *p, const char *name, uint64_t value)
-{
-    char text[32]; snprintf(text, sizeof text, "%llu", (unsigned long long)value);
-    cJSON_AddStringToObject(p, name, text);
 }
 static uint64_t now_ms(void)
 {
@@ -77,26 +73,8 @@ static cJSON *message(const char *type, const char *seq)
 static cJSON *input_frame(int scenario)
 {
     cJSON *result = message("INPUT_FRAME", "2");
-    cJSON *p = cJSON_GetObjectItemCaseSensitive(result, "payload");
-    add_u64(p, "produced_mono_ms", now_ms() + (scenario == 4 ? 1000 : 0));
-    cJSON_AddNumberToObject(p, "ttl_ms", 100);
-    cJSON_AddStringToObject(p, "frame_id", "1");
-    cJSON *values = cJSON_AddArrayToObject(p, "values");
-    for (unsigned field = 0; field < VX_AHU_FIELD_COUNT; ++field) {
-        if (!vx_ahu_cells[field].host_writer || field == VX_AHU_FIELD_HOST_MONOTONIC_MS ||
-            (scenario == 5 && field == VX_AHU_FIELD_HOST_PROFILE_ID)) continue;
-        uint64_t bits = 0;
-        if (field == VX_AHU_FIELD_HOST_ABI_VERSION || field == VX_AHU_FIELD_HOST_INPUT_FRAME_SEQ ||
-            field == VX_AHU_FIELD_HOST_IO_EPOCH) bits = 1;
-        if (field == VX_AHU_FIELD_HOST_PROFILE_ID) bits = 58;
-        if (field == VX_AHU_FIELD_HOST_HOST_FLAGS) bits = VX_AHU_HOST_FLAG_SIMULATION;
-        if (field == VX_AHU_FIELD_IO_INPUTS_TS) bits = scenario == 6 ? UINT32_C(0x7fc00000) : UINT32_C(0xc2200000);
-        cJSON *entry = cJSON_CreateArray();
-        cJSON_AddItemToArray(entry, cJSON_CreateNumber(field));
-        cJSON_AddItemToArray(entry, cJSON_CreateNumber(vx_ahu_cells[field].type));
-        char text[32]; snprintf(text, sizeof text, "%llu", (unsigned long long)bits);
-        cJSON_AddItemToArray(entry, cJSON_CreateString(text)); cJSON_AddItemToArray(values, entry);
-    }
+    cJSON_ReplaceItemInObjectCaseSensitive(result, "payload",
+        g1_test_input_payload(scenario, now_ms() + (scenario == 4 ? 1000 : 0)));
     return result;
 }
 
