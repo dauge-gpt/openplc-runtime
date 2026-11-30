@@ -31,10 +31,17 @@ typedef enum
 } plc_boot_start_t;
 
 /* Latch the native startup policy before creating any worker. Only a new
- * plc_main process can change the policy. A managed START permit is a
- * separate interface and does not exist in this implementation. */
+ * plc_main process can change the policy. Ordinary managed mode remains locked.
+ * The explicit G1 simulation mode permits a load, but requires a native VX
+ * plugin and its authenticated switch decision before the first scan. */
 void plc_boot_enable_managed_mode(void);
 bool plc_boot_is_managed(void);
+void plc_boot_enable_g1_simulation(void);
+bool plc_boot_is_g1_simulation(void);
+bool plc_boot_start_is_locked(void);
+/* Validate the initialized driver at every G1 program load. No driver, a
+ * degraded/disabled provider or missing required callback fails closed. */
+bool plc_boot_g1_plugin_ready(const plugin_driver_t *driver);
 
 /**
  * @brief Load and init() the plugins before the boot auto-start decision.

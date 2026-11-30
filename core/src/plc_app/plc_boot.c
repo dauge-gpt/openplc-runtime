@@ -20,6 +20,7 @@
 #include "utils/log.h"
 
 static bool managed_boot = false;
+static bool g1_simulation = false;
 
 void plc_boot_enable_managed_mode(void)
 {
@@ -29,6 +30,46 @@ void plc_boot_enable_managed_mode(void)
 bool plc_boot_is_managed(void)
 {
     return managed_boot;
+}
+
+void plc_boot_enable_g1_simulation(void)
+{
+    managed_boot = true;
+    g1_simulation = true;
+}
+
+bool plc_boot_is_g1_simulation(void)
+{
+    return g1_simulation;
+}
+
+bool plc_boot_start_is_locked(void)
+{
+    return managed_boot && !g1_simulation;
+}
+
+bool plc_boot_g1_plugin_ready(const plugin_driver_t *driver)
+{
+    if (!driver)
+        return false;
+    unsigned owners = 0;
+    for (int i = 0; i < driver->plugin_count; ++i)
+    {
+        const plugin_instance_t *plugin = &driver->plugins[i];
+        if (!plugin->config.enabled)
+            continue;
+        const plugin_funct_bundle_t *api = plugin->native_plugin;
+        /* G1 is an isolated simulation process: no additional enabled driver
+         * may bypass the only authenticated input/output provider. */
+        if (plugin->config.type != PLUGIN_TYPE_NATIVE || !plugin->initialized ||
+            plugin->degraded || plugin->detached || !api || !api->start ||
+            !api->set_vx_runtime_features || !api->prepare_vx_input_scan ||
+            !api->complete_vx_output_scan || !api->validate_vx_program_locations ||
+            !api->owns_mode_switch || api->owns_mode_switch() != 1)
+            return false;
+        ++owners;
+    }
+    return owners == 1;
 }
 
 int plc_boot_init_plugins(plugin_driver_t *driver, bool load_program_plugins)

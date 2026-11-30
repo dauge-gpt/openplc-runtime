@@ -264,7 +264,24 @@ extern "C" bool plc_start_outcome_cancel(uint64_t ticket, plc_start_outcome_t *o
  */
 static plc_start_outcome_t switch_gate_before_first_scan(void)
 {
-    if (plc_switch_gate() == PLC_SWITCH_GATE_UNKNOWN)
+    if (plc_boot_is_g1_simulation())
+    {
+        /* init() reports STOP before its worker performs HELLO/ACCEPT and
+         * stages the first complete input. This bounded wait belongs to the
+         * load transition, never to a scan or ordinary physical switch path. */
+        struct timespec started, now;
+        clock_gettime(CLOCK_MONOTONIC, &started);
+        do
+        {
+            if (plc_switch_gate() == PLC_SWITCH_GATE_RUN)
+                break;
+            const struct timespec pause = {0, 10000000};
+            nanosleep(&pause, nullptr);
+            clock_gettime(CLOCK_MONOTONIC, &now);
+        } while ((now.tv_sec - started.tv_sec) * 1000 +
+                 (now.tv_nsec - started.tv_nsec) / 1000000 < PLC_SWITCH_REPORT_WAIT_MS);
+    }
+    else if (plc_switch_gate() == PLC_SWITCH_GATE_UNKNOWN)
         plc_switch_await_report(PLC_SWITCH_REPORT_WAIT_MS);
 
     plc_start_outcome_t gate = PLC_START_OUTCOME_RUN;
@@ -1616,6 +1633,15 @@ extern "C" int load_plc_program(PluginManager *pm)
             log_info("[PLUGIN]: Plugins re-initialized with updated config");
         }
 
+        if (plc_boot_is_g1_simulation() && !plc_boot_g1_plugin_ready(plugin_driver))
+        {
+            log_error("G1 simulation start refused: one initialized authenticated VX provider is required");
+            retire_image(pm, false);
+            start_outcome_publish(PLC_START_OUTCOME_SWITCH_STOP);
+            plc_publish_final_state(PLC_STATE_STOPPED);
+            return 1;
+        }
+
         const plugin_instance_t *batch_owner = plugin_driver_input_batch_owner(plugin_driver);
         if (batch_owner && batch_owner->native_plugin->validate_vx_program_locations)
         {
@@ -1814,7 +1840,7 @@ extern "C" bool plc_claim_transition(PLCState target)
         return false;
     }
 
-    if (target == PLC_STATE_RUNNING && plc_boot_is_managed())
+    if (target == PLC_STATE_RUNNING && plc_boot_start_is_locked())
     {
         log_warn("Refusing PLC start in managed boot mode");
         return false;
